@@ -2,8 +2,25 @@
 #include <math.h>
 #include "esp_log.h"
 
-#define SPECTRUM_MAP_TRACE_LOGS 0
+#define SPECTRUM_MAP_TRACE_LOGS 1
 #define SPECTRUM_MAP_TRACE_DIVISOR 32U
+
+#define SPECTRUM_SAMPLE_RATE_HZ 48000.0f
+#define SPECTRUM_FFT_SIZE 1024U
+
+// Frequency boundaries for the eight EQ bands
+static const float s_band_edges_hz[SPECTRUM_NUM_BANDS + 1U] = 
+{
+   450.0f,
+   650.0f,
+   950.0f,
+   1400.0f,
+   2000.0f,
+   3000.0f,
+   4500.0f,
+   6500.0f,
+   10000.0f
+};
 
 static const char *LOG_TAG = "spectrum_map";
 static uint32_t s_spectrum_map_trace_counter = 0;
@@ -12,19 +29,13 @@ static uint32_t s_spectrum_map_trace_counter = 0;
 // ----- Private Function Definitions -----
 // ----------------------------------------
 
-// Project one logarithmic band edge into FFT bin index space
-static size_t calculate_log_bin_edge(
-   size_t edge,
-   size_t num_bands,
-   float log_max
-)
+// Convert a frequency boundary into an FFT bin index
+static size_t frequency_to_bin(float frequency_hz)
 {
-   const float normalized_edge =
-      (float)edge / (float)num_bands;
+   const float hz_per_bin = 
+      SPECTRUM_SAMPLE_RATE_HZ / (float)SPECTRUM_FFT_SIZE;
 
-   return (size_t)floorf(
-      expf(normalized_edge * log_max)
-   );
+   return (size_t)ceilf(frequency_hz / hz_per_bin);
 }
 
 // Clamp a calculated band range into valid FFT bin boundaries
@@ -57,7 +68,7 @@ static float calculate_band_mean(
    return sum / (float)width;
 }
 
-// Calculate the FFT bin range assigned to one logarithmically spaced frequency band
+// Calculate the FFT bin range assigned to frequency band
 esp_err_t spectrum_map_get_band_range(
    size_t num_bins,
    size_t num_bands,
@@ -67,26 +78,14 @@ esp_err_t spectrum_map_get_band_range(
 )
 {
    // Validate spectrum dimensions, requested band, and output pointers
-   if (num_bins == 0 || num_bands == 0) return ESP_ERR_INVALID_ARG;
+   if (num_bins == 0 || num_bands != SPECTRUM_NUM_BANDS) return ESP_ERR_INVALID_ARG;
    if (num_bands > num_bins) return ESP_ERR_INVALID_ARG;
    if (band >= num_bands) return ESP_ERR_INVALID_ARG;
    if (start_out == NULL || end_out == NULL) return ESP_ERR_INVALID_ARG;
 
-   // Establish upper boundary of logarithmic bin space
-   const float log_max = logf((float)num_bins);
-
-   // Calculate the left and right FFT bin edges for this band
-   size_t start = calculate_log_bin_edge(
-      band,
-      num_bands,
-      log_max
-   );
-
-   size_t end = calculate_log_bin_edge(
-      band + 1U,
-      num_bands,
-      log_max
-   );
+   // Convert frequency boundaries into FFT bin indices
+   size_t start = frequency_to_bin(s_band_edges_hz[band]);
+   size_t end = frequency_to_bin(s_band_edges_hz[band + 1U]);
 
    // Keep the calculated interval inside valid FFT bin boundaries
    clamp_band_range(
@@ -124,7 +123,7 @@ esp_err_t spectrum_map_bins_to_bands(
       size_t start = 0U;
       size_t end = 0U;
 
-      // Get the logarithmically spaced FFT bin range for this band
+      // Get the configured FFT bin range for this band
       esp_err_t status = spectrum_map_get_band_range(
          num_bins,
          num_bands,

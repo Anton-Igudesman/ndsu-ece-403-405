@@ -47,12 +47,12 @@
   /** @type {boolean[]} */
   let blinkLayersLoaded = Array(8).fill(false);
 
-  /**
-   * @typedef {'standard' | 'weave' | 'moving_face'} TextAnimationStyle
-   */
+  // Animation style values match the firmware enumeration
+  const TEXT_STYLE_STANDARD = 0;
+  const TEXT_STYLE_WEAVE = 1;
+  const TEXT_STYLE_MOVING_FACE = 2;
 
-  /** @type {TextAnimationStyle} */
-  let textAnimationStyle = 'standard';
+  let textAnimationStyle = TEXT_STYLE_STANDARD;
 
   // Current text configuration loaded from ESP32
   let textMessage = '';
@@ -66,11 +66,38 @@
   let textModePending = false;
   let textStatus = '';
 
-  // Future animation settings (not yet supported by firmware)
-  let textDepthEnabled = false;
-  let textDepthSpeed = 150;
-  let textDepthMin = 0;
-  let textDepthMax = 7;
+  // Vertical weaving pattern values match the firmware enumeration
+  const TEXT_WEAVE_SINE = 0;
+  const TEXT_WEAVE_ZIGZAG = 1;
+  const TEXT_WEAVE_ALTERNATING = 2;
+  const TEXT_WEAVE_STAIRCASE = 3;
+  const TEXT_WEAVE_CUSTOM = 4;
+
+  // Vertical weaving configuration
+  let textWeaveConfig = {
+    pattern: TEXT_WEAVE_SINE,
+    amplitude: 3,
+    wavelength: 6,
+    interval_ms: 150,
+    allow_clipping: true,
+    custom_pattern: [0, 1, 3, 1, 0, -1, -3, -1]
+  };
+
+  // Editable comma-separated custom pattern
+  let textCustomPatternInput = '0, 1, 3, 1, 0, -1, -3, -1';
+
+  // Depth movement values match the firmware enumeration
+  const TEXT_DEPTH_FIXED = 0;
+  const TEXT_DEPTH_BOUNCE = 1;
+
+  // Moving face depth configuration
+  let textDepthConfig = {
+    mode: TEXT_DEPTH_BOUNCE,
+    fixed_depth: 0,
+    min_depth: 0,
+    max_depth: 7,
+    interval_ms: 150
+  };
 
   // Connect to the ESP32's existing terminal WebSocket
   function connectEffectsSocket() {
@@ -235,7 +262,10 @@
           'text_character_color_result',
           'text_reset_colors_result',
           'text_scroll_interval_result',
-          'text_reset_config_result'
+          'text_reset_config_result',
+          'text_style_result',
+          'text_weave_config_result',
+          'text_depth_config_result'
         ].includes(message.event)) {
           textSavePending = false;
 
@@ -304,6 +334,15 @@
           textDefaultColor = rgbToHex(message.default_color);
           textCharacterColors = message.character_colors.map(rgbToHex);
           textScrollInterval = message.interval_ms;
+
+          // Load selected animation style
+          textAnimationStyle = message.style;
+
+          // Load vertical weaving configuration
+          textWeaveConfig = message.weave;
+          textCustomPatternInput = textWeaveConfig.custom_pattern.join(', ');
+          textDepthConfig = message.depth;
+
           textConfigLoaded = true;
         }
       } catch (error) {
@@ -603,6 +642,47 @@
   function saveTextScrollInterval() {
     sendTextCommand('text_set_scroll_interval', {
       interval_ms: textScrollInterval
+    });
+  }
+
+  // Save the selected text animation style
+  function saveTextAnimationStyle() {
+    sendTextCommand('text_set_style', {
+      style: textAnimationStyle
+    });
+  }
+
+  // Save the complete vertical weaving configuration
+  function saveTextWeaveConfig() {
+    const entries = textCustomPatternInput.split(',')
+      .map(value => value.trim());
+
+    const offsets = entries.map(Number);
+
+    // Validate custom pattern length and signed integer offsets
+    if (entries.length < 1 || entries.length > 12 ||
+        entries.some(value => !/^-?\d+$/.test(value)) ||
+        offsets.some(value => !Number.isInteger(value) ||
+                              value < -5 || value > 5)) {
+      textStatus = 'Enter 1-12 integer offsets between -5 and 5';
+      return;
+    }
+
+    sendTextCommand('text_set_weave_config', {
+      ...textWeaveConfig,
+      custom_pattern: offsets
+    });
+  }
+
+  // Save the complete moving face depth configuration
+  function saveTextDepthConfig() {
+    if (textDepthConfig.min_depth >= textDepthConfig.max_depth) {
+      textStatus = 'Minimum depth must be less than maximum depth';
+      return;
+    }
+
+    sendTextCommand('text_set_depth_config', {
+      ...textDepthConfig
     });
   }
 
@@ -1176,18 +1256,262 @@
         <select
           id="text-animation-style"
           bind:value={textAnimationStyle}
-          disabled={!textConfigLoaded || !isEffectsOwner}
+          disabled={!textConfigLoaded || !isEffectsOwner || textSavePending}
           class="mt-3 w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-3 text-white"
         >
-          <option value="standard">Standard Scrolling</option>
-          <option value="weave" disabled>Vertical Weaving (Coming Soon)</option>
-          <option value="moving_face" disabled>Moving Face (Coming Soon)</option>
+          <option value={TEXT_STYLE_STANDARD}>Standard Scrolling</option>
+          <option value={TEXT_STYLE_WEAVE}>Vertical Weaving</option>
+          <option value={TEXT_STYLE_MOVING_FACE}>Moving Face</option>
         </select>
 
-        <p class="mt-2 text-xs text-slate-400">
-          Additional animation styles will become available when firmware support is implemented.
-        </p>
+        <button
+          type="button"
+          onclick={saveTextAnimationStyle}
+          disabled={!effectsConnected || !isEffectsOwner ||
+                    !textConfigLoaded || textSavePending}
+          class="mt-3 w-full rounded-lg bg-green-600 px-6 py-3 font-semibold text-white disabled:opacity-50"
+        >
+          Save Animation Style
+        </button>
       </div>
+      
+      <!-- Configure vertical weaving animation -->
+      {#if textAnimationStyle === TEXT_STYLE_WEAVE}
+        <fieldset
+          disabled={!textConfigLoaded || !isEffectsOwner || textSavePending}
+          class="mt-6 rounded-lg border border-slate-700 p-4"
+        >
+          <legend class="px-2 font-semibold text-white">
+            Vertical Weaving
+          </legend>
+
+          <!-- Select weaving pattern -->
+          <label for="text-weave-pattern" class="block text-sm text-slate-300">
+            Weave Pattern
+          </label>
+
+          <select
+            id="text-weave-pattern"
+            bind:value={textWeaveConfig.pattern}
+            class="mt-2 w-full rounded-lg bg-slate-800 px-3 py-3 text-white"
+          >
+            <option value={TEXT_WEAVE_SINE}>Sine Wave</option>
+            <option value={TEXT_WEAVE_ZIGZAG}>Zigzag</option>
+            <option value={TEXT_WEAVE_ALTERNATING}>Alternating</option>
+            <option value={TEXT_WEAVE_STAIRCASE}>Staircase</option>
+            <option value={TEXT_WEAVE_CUSTOM}>Custom Pattern</option>
+          </select>
+
+          {#if textWeaveConfig.pattern === TEXT_WEAVE_CUSTOM}
+            <!-- Configure custom signed vertical offsets -->
+            <div class="mt-6">
+              <label for="text-custom-pattern" class="block text-sm text-slate-300">
+                Custom Pattern
+              </label>
+
+              <input
+                id="text-custom-pattern"
+                type="text"
+                bind:value={textCustomPatternInput}
+                class="mt-2 w-full rounded-lg bg-slate-800 px-3 py-3 text-white"
+              />
+
+              <p class="mt-2 text-xs text-slate-400">
+                Enter 1-12 comma-separated integers between -5 and 5.
+                Positive values move letters upward.
+              </p>
+            </div>
+          {:else}
+            <!-- Configure vertical displacement -->
+            <div class="mt-6">
+              <label for="text-weave-amplitude" class="block text-sm text-slate-300">
+                Amplitude: {textWeaveConfig.amplitude} layers
+              </label>
+
+              <input
+                id="text-weave-amplitude"
+                type="range"
+                min="0"
+                max="5"
+                step="1"
+                bind:value={textWeaveConfig.amplitude}
+                class="mt-3 w-full cursor-pointer accent-blue-600"
+              />
+            </div>
+
+            <!-- Configure repeating pattern wavelength -->
+            <div class="mt-6">
+              <label for="text-weave-wavelength" class="block text-sm text-slate-300">
+                Wavelength: {textWeaveConfig.wavelength} characters
+              </label>
+
+              <input
+                id="text-weave-wavelength"
+                type="range"
+                min="2"
+                max="12"
+                step="1"
+                bind:value={textWeaveConfig.wavelength}
+                class="mt-3 w-full cursor-pointer accent-blue-600"
+              />
+            </div>
+          {/if}
+
+          <!-- Configure independent weaving speed -->
+          <div class="mt-6">
+            <label for="text-weave-interval" class="block text-sm text-slate-300">
+              Weave Interval: {textWeaveConfig.interval_ms} ms
+            </label>
+
+            <input
+              id="text-weave-interval"
+              type="range"
+              min="50"
+              max="2000"
+              step="50"
+              bind:value={textWeaveConfig.interval_ms}
+              class="mt-3 w-full cursor-pointer accent-blue-600"
+            />
+          </div>
+
+          <!-- Allow letters to extend beyond the display -->
+          <label class="mt-6 flex items-center gap-3 text-sm text-slate-300">
+            <input
+              type="checkbox"
+              bind:checked={textWeaveConfig.allow_clipping}
+              class="accent-blue-600"
+            />
+            Allow Vertical Clipping
+          </label>
+
+          <p class="mt-2 text-xs text-slate-400">
+            Allow portions of letters to disappear above or below the cube.
+          </p>
+
+          <!-- Save complete weaving configuration -->
+          <button
+            type="button"
+            onclick={saveTextWeaveConfig}
+            disabled={!effectsConnected || textSavePending}
+            class="mt-6 w-full rounded-lg bg-green-600 px-6 py-3 font-semibold text-white disabled:opacity-50"
+          >
+            Save Weaving Configuration
+          </button>
+        </fieldset>
+      {/if}
+
+      <!-- Configure moving face animation -->
+      {#if textAnimationStyle === TEXT_STYLE_MOVING_FACE}
+        <fieldset
+          disabled={!textConfigLoaded || !isEffectsOwner || textSavePending}
+          class="mt-6 rounded-lg border border-slate-700 p-4"
+        >
+          <legend class="px-2 font-semibold text-white">
+            Moving Face
+          </legend>
+
+          <!-- Select fixed or bouncing depth -->
+          <label for="text-depth-mode" class="block text-sm text-slate-300">
+            Depth Mode
+          </label>
+
+          <select
+            id="text-depth-mode"
+            bind:value={textDepthConfig.mode}
+            class="mt-2 w-full rounded-lg bg-slate-800 px-3 py-3 text-white"
+          >
+            <option value={TEXT_DEPTH_FIXED}>Fixed Depth</option>
+            <option value={TEXT_DEPTH_BOUNCE}>Bouncing Depth</option>
+          </select>
+
+          {#if textDepthConfig.mode === TEXT_DEPTH_FIXED}
+            <!-- Configure stationary depth position -->
+            <div class="mt-6">
+              <label for="text-fixed-depth" class="block text-sm text-slate-300">
+                Fixed Depth: {textDepthConfig.fixed_depth}
+              </label>
+
+              <input
+                id="text-fixed-depth"
+                type="range"
+                min="0"
+                max="7"
+                step="1"
+                bind:value={textDepthConfig.fixed_depth}
+                class="mt-3 w-full cursor-pointer accent-blue-600"
+              />
+            </div>
+          {:else}
+            <!-- Configure minimum bouncing depth -->
+            <div class="mt-6">
+              <label for="text-min-depth" class="block text-sm text-slate-300">
+                Minimum Depth: {textDepthConfig.min_depth}
+              </label>
+
+              <input
+                id="text-min-depth"
+                type="range"
+                min="0"
+                max="6"
+                step="1"
+                bind:value={textDepthConfig.min_depth}
+                class="mt-3 w-full cursor-pointer accent-blue-600"
+              />
+            </div>
+
+            <!-- Configure maximum bouncing depth -->
+            <div class="mt-6">
+              <label for="text-max-depth" class="block text-sm text-slate-300">
+                Maximum Depth: {textDepthConfig.max_depth}
+              </label>
+
+              <input
+                id="text-max-depth"
+                type="range"
+                min="1"
+                max="7"
+                step="1"
+                bind:value={textDepthConfig.max_depth}
+                class="mt-3 w-full cursor-pointer accent-blue-600"
+              />
+            </div>
+
+            <!-- Configure independent depth movement speed -->
+            <div class="mt-6">
+              <label for="text-depth-interval" class="block text-sm text-slate-300">
+                Depth Interval: {textDepthConfig.interval_ms} ms
+              </label>
+
+              <input
+                id="text-depth-interval"
+                type="range"
+                min="50"
+                max="2000"
+                step="50"
+                bind:value={textDepthConfig.interval_ms}
+                class="mt-3 w-full cursor-pointer accent-blue-600"
+              />
+            </div>
+
+            {#if textDepthConfig.min_depth >= textDepthConfig.max_depth}
+              <p class="mt-3 text-sm text-red-400">
+                Minimum depth must be less than maximum depth.
+              </p>
+            {/if}
+          {/if}
+
+          <!-- Save complete moving face configuration -->
+          <button
+            type="button"
+            onclick={saveTextDepthConfig}
+            disabled={!effectsConnected || textSavePending ||
+                      textDepthConfig.min_depth >= textDepthConfig.max_depth}
+            class="mt-6 w-full rounded-lg bg-green-600 px-6 py-3 font-semibold text-white disabled:opacity-50"
+          >
+            Save Depth Configuration
+          </button>
+        </fieldset>
+      {/if}
 
       <!-- Restore individual character colors -->
       <button

@@ -33,6 +33,9 @@ typedef struct
    led_cube_color_t high_color;
 } led_cube_eq_config_t;
 
+// Initialize synchronization for shared EQ configuration
+esp_err_t led_cube_renderer_eq_init(void);
+
 /*
    Configure EQ zone sizes and colors.
 
@@ -41,6 +44,14 @@ typedef struct
 esp_err_t led_cube_renderer_set_eq_config(
    const led_cube_eq_config_t *config
 );
+
+// Retrieve the current EQ zone sizes and colors
+esp_err_t led_cube_renderer_get_eq_config(
+   led_cube_eq_config_t *config
+);
+
+// Convert normalized band magnitude into EQ column height
+size_t eq_band_to_height(float normalized_band_level);
 
 /*
    Render normalized 8-band spectrum data into the cube.

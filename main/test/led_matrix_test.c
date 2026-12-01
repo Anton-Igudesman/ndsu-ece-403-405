@@ -2,6 +2,7 @@
 #include "led/led_cube.h"
 #include "led/led_cube_rmt.h"
 #include "led/led_controller.h"
+#include "led/led_cube_renderer.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -39,25 +40,16 @@ esp_err_t led_matrix_test_render_eq(const float *bands_norm)
 
    for (size_t x = 0; x < MATRIX_SIZE; x++)
    {
-      float level = bands_norm[x];
-
-      if (level < 0.0f) level = 0.0f;
-      if (level > 1.0f) level = 1.0f;
-
-      size_t height = (size_t)(
-         level * (float)MATRIX_SIZE + 0.5f
-      );
-
-      if (height > MATRIX_SIZE) height = MATRIX_SIZE;
+      size_t height = eq_band_to_height(bands_norm[x]);
 
       for (size_t y = 0; y < height; y++)
       {
          // Proven physical matrix mapping:
          // columns are sequential and each runs bottom -> top
-         size_t pixel_index = (x * MATRIX_SIZE) + y;
+         size_t pixel_index = (y * MATRIX_SIZE) + (MATRIX_SIZE - 1U - x);
 
-         pixels[pixel_index].red = 0;
-         pixels[pixel_index].green = 32;
+         pixels[pixel_index].red = (y >= 3U) ? 32U : 0U;
+         pixels[pixel_index].green = (y < 6U) ? 32U : 0U;
          pixels[pixel_index].blue = 0;
       }
    }

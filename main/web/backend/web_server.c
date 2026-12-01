@@ -1062,6 +1062,123 @@ static esp_err_t handle_text_set_scroll_interval(
    return led_text_set_scroll_interval((uint16_t)interval_ms);
 }
 
+// Select the scrolling text animation style
+static esp_err_t handle_text_set_style(
+   httpd_req_t *request,
+   const cJSON *root
+)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
+
+   int socket_fd = httpd_req_to_sockfd(request);
+   if (!terminal_session_manager_is_owner(socket_fd)) return ESP_ERR_INVALID_STATE;
+
+   uint32_t style;
+
+   if (get_web_uint_param(root, "style", LED_TEXT_STYLE_MOVING_FACE, &style) != ESP_OK)
+      return ESP_ERR_INVALID_ARG;
+
+   return led_text_set_style((led_text_style_t)style);
+}
+
+// Validate and save vertical weaving configuration
+static esp_err_t handle_text_set_weave_config(
+   httpd_req_t *request,
+   const cJSON *root
+)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
+
+   int socket_fd = httpd_req_to_sockfd(request);
+   if (!terminal_session_manager_is_owner(socket_fd)) return ESP_ERR_INVALID_STATE;
+
+   uint32_t pattern;
+   uint32_t amplitude;
+   uint32_t wavelength;
+   uint32_t interval_ms;
+
+   // Validate unsigned configuration parameters before casting
+   if (get_web_uint_param(root, "pattern", LED_TEXT_WEAVE_CUSTOM, &pattern) != ESP_OK ||
+      get_web_uint_param(root, "amplitude", 5U, &amplitude) != ESP_OK ||
+      get_web_uint_param(root, "wavelength", 12U, &wavelength) != ESP_OK ||
+      get_web_uint_param(root, "interval_ms", 2000U, &interval_ms) != ESP_OK)
+      return ESP_ERR_INVALID_ARG;
+
+   // Validate clipping preference
+   const cJSON *allow_clipping = cJSON_GetObjectItemCaseSensitive(root, "allow_clipping");
+   if (!cJSON_IsBool(allow_clipping)) return ESP_ERR_INVALID_ARG;
+
+   // Retrieve and validate custom pattern array
+   const cJSON *custom_pattern = cJSON_GetObjectItemCaseSensitive(root, "custom_pattern");
+   if (!cJSON_IsArray(custom_pattern)) return ESP_ERR_INVALID_ARG;
+
+   int pattern_length = cJSON_GetArraySize(custom_pattern);
+   if (pattern_length < 1 || pattern_length > LED_TEXT_MAX_PATTERN_LENGTH)
+      return ESP_ERR_INVALID_ARG;
+
+   led_text_weave_config_t config = {
+      .pattern = (led_text_weave_pattern_t)pattern,
+      .amplitude = (uint8_t)amplitude,
+      .wavelength = (uint8_t)wavelength,
+      .interval_ms = (uint16_t)interval_ms,
+      .allow_clipping = cJSON_IsTrue(allow_clipping),
+      .custom_pattern_length = (uint8_t)pattern_length
+   };
+
+   // Validate signed custom offsets before casting
+   for (int i = 0; i < pattern_length; i++)
+   {
+      const cJSON *item = cJSON_GetArrayItem(custom_pattern, i);
+      if (!cJSON_IsNumber(item)) return ESP_ERR_INVALID_ARG;
+
+      double offset = item->valuedouble;
+
+      if (!(offset >= -5.0 && offset <= 5.0) ||
+         offset != (double)(int8_t)offset)
+         return ESP_ERR_INVALID_ARG;
+
+      config.custom_pattern[i] = (int8_t)offset;
+   }
+
+   return led_text_set_weave_config(&config);
+}
+
+// Validate and save moving face depth configuration
+static esp_err_t handle_text_set_depth_config(
+   httpd_req_t *request,
+   const cJSON *root
+)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
+
+   int socket_fd = httpd_req_to_sockfd(request);
+   if (!terminal_session_manager_is_owner(socket_fd)) return ESP_ERR_INVALID_STATE;
+
+   uint32_t mode;
+   uint32_t fixed_depth;
+   uint32_t min_depth;
+   uint32_t max_depth;
+   uint32_t interval_ms;
+
+   // Validate configuration parameters before casting
+   if (get_web_uint_param(root, "mode", LED_TEXT_DEPTH_BOUNCE, &mode) != ESP_OK ||
+      get_web_uint_param(root, "fixed_depth", LED_CUBE_SIZE - 1U, &fixed_depth) != ESP_OK ||
+      get_web_uint_param(root, "min_depth", LED_CUBE_SIZE - 1U, &min_depth) != ESP_OK ||
+      get_web_uint_param(root, "max_depth", LED_CUBE_SIZE - 1U, &max_depth) != ESP_OK ||
+      get_web_uint_param(root, "interval_ms", 2000U, &interval_ms) != ESP_OK)
+      return ESP_ERR_INVALID_ARG;
+
+   led_text_depth_config_t config = {
+      .mode = (led_text_depth_mode_t)mode,
+      .fixed_depth = (uint8_t)fixed_depth,
+      .min_depth = (uint8_t)min_depth,
+      .max_depth = (uint8_t)max_depth,
+      .interval_ms = (uint16_t)interval_ms
+   };
+
+   return led_text_set_depth_config(&config);
+}
+
 // Restore all scrolling text setting to factor defaults
 static esp_err_t handle_text_reset_config(
    httpd_req_t *request,
@@ -1096,6 +1213,53 @@ static esp_err_t handle_text_get_config(
    cJSON_AddBoolToObject(response, "success", true);
    cJSON_AddStringToObject(response, "message", config.message);
    cJSON_AddNumberToObject(response, "interval_ms", config.scroll_interval_ms);
+
+   // Include selected animation style
+   cJSON_AddNumberToObject(response, "style", config.style);
+
+   // Create animation configuration objects
+   cJSON *weave = cJSON_AddObjectToObject(response, "weave");
+   cJSON *depth = cJSON_AddObjectToObject(response, "depth");
+
+   if (weave == NULL || depth == NULL)
+   {
+      cJSON_Delete(response);
+      return ESP_ERR_NO_MEM;
+   }
+
+   // Include vertical weaving configuration
+   cJSON_AddNumberToObject(weave, "pattern", config.weave.pattern);
+   cJSON_AddNumberToObject(weave, "amplitude", config.weave.amplitude);
+   cJSON_AddNumberToObject(weave, "wavelength", config.weave.wavelength);
+   cJSON_AddNumberToObject(weave, "interval_ms", config.weave.interval_ms);
+   cJSON_AddBoolToObject(weave, "allow_clipping", config.weave.allow_clipping);
+
+   // Include signed custom pattern offsets
+   cJSON *custom_pattern = cJSON_AddArrayToObject(weave, "custom_pattern");
+   if (custom_pattern == NULL)
+   {
+      cJSON_Delete(response);
+      return ESP_ERR_NO_MEM;
+   }
+
+   for (size_t i = 0; i < config.weave.custom_pattern_length; i++)
+   {
+      cJSON *offset = cJSON_CreateNumber(config.weave.custom_pattern[i]);
+
+      if (offset == NULL || !cJSON_AddItemToArray(custom_pattern, offset))
+      {
+         cJSON_Delete(offset);
+         cJSON_Delete(response);
+         return ESP_ERR_NO_MEM;
+      }
+   }
+
+   // Include moving face depth configuration
+   cJSON_AddNumberToObject(depth, "mode", config.depth.mode);
+   cJSON_AddNumberToObject(depth, "fixed_depth", config.depth.fixed_depth);
+   cJSON_AddNumberToObject(depth, "min_depth", config.depth.min_depth);
+   cJSON_AddNumberToObject(depth, "max_depth", config.depth.max_depth);
+   cJSON_AddNumberToObject(depth, "interval_ms", config.depth.interval_ms);
 
    cJSON *default_color = cJSON_AddObjectToObject(response, "default_color");
    cJSON *character_colors = cJSON_AddArrayToObject(response, "character_colors");
@@ -1277,6 +1441,11 @@ static const terminal_action_entry_t s_terminal_actions[] =
    {"text_set_scroll_interval", "text_scroll_interval_result", handle_text_set_scroll_interval, false, false},
    {"text_set_default_color", "text_default_color_result", handle_text_set_default_color, false, false},
    {"text_reset_config", "text_reset_config_result", handle_text_reset_config, false, false},
+   {"text_get_config", "text_config", handle_text_get_config, false, false},
+   {"text_reset_config", "text_reset_config_result", handle_text_reset_config, false, false},
+   {"text_set_style", "text_style_result", handle_text_set_style, false, false},
+   {"text_set_weave_config", "text_weave_config_result", handle_text_set_weave_config, false, false},
+   {"text_set_depth_config", "text_depth_config_result", handle_text_set_depth_config, false, false},
    {"text_get_config", "text_config", handle_text_get_config, false, false}
 };
 

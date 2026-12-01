@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
+#include <math.h>
 
 #include "esp_timer.h"
 
@@ -31,38 +32,164 @@
 static int32_t s_scroll_offset = 0;
 static int64_t s_last_scroll_time_us = 0;
 
-// Reset scroll position and optionally start the timing clock
+static uint32_t s_weave_phase = 0;
+static int64_t s_last_weave_time_us = 0;
+
+// Runtime state for moving face depth
+static int32_t s_current_depth = 0;
+static int32_t s_depth_direction = 1;
+static int64_t s_last_depth_time_us = 0;
+
+// Track animation style changes while text mode is active
+static led_text_style_t s_last_style = LED_TEXT_STYLE_STANDARD;
+
+// Reset animation state and optionally start the timing clock
 esp_err_t led_effect_text_init(bool start)
 {
    s_scroll_offset = 0;
+   s_weave_phase = 0;
+   s_current_depth = 0;
+   s_depth_direction = 1;
+   s_last_style = LED_TEXT_STYLE_STANDARD;
 
    // If start parameter is passed we get current time
-   s_last_scroll_time_us = start ? esp_timer_get_time() : 0;
+   int64_t now = start ? esp_timer_get_time() : 0;
+
+   s_last_scroll_time_us = now;
+   s_last_weave_time_us = now;
+   s_last_depth_time_us = now;
 
    return ESP_OK;
+}
+
+// Determine horizontal display width for the selected animation
+static int32_t led_text_get_display_width(led_text_style_t style)
+{
+   // Single matrix testing is limited to eight columns
+   if (LED_TEXT_TEST_MODE) return LED_TEXT_TEST_WIDTH;
+
+   if (style == LED_TEXT_STYLE_MOVING_FACE) return LED_CUBE_SIZE;
+
+   return LED_TEXT_DISPLAY_WIDTH;
+}
+
+// Calculate vertical offset for individual character
+static int32_t led_text_get_weave_offset(
+   size_t index,
+   const led_text_weave_config_t *config
+)
+{
+   // Custom patterns use explicit offsets instead of amplitude and wavelength
+   if (config->pattern == LED_TEXT_WEAVE_CUSTOM)
+   {
+      size_t position = (index + s_weave_phase) % config->custom_pattern_length;
+      return config->custom_pattern[position];
+   }
+
+   // Calculate normalized position within repeating pattern (0 to 1)
+   float phase = (float)((index + s_weave_phase) % config->wavelength)
+      / config->wavelength;
+
+   float amplitude = (float)config->amplitude;
+
+   switch (config->pattern)
+   {
+      // Smooth sinusoidal movement
+      case LED_TEXT_WEAVE_SINE:
+         return (int32_t)roundf(amplitude * sinf(phase * 6.2831853f));
+
+      // Linear rise and fall between vertical extremes
+      case LED_TEXT_WEAVE_ZIGZAG:
+         return (int32_t)roundf(amplitude * (1.0f - 4.0f * fabsf(phase - 0.5f)));
+
+      // Alternate between upper and lower positions
+      case LED_TEXT_WEAVE_ALTERNATING:
+         return phase < 0.5f
+            ? (int32_t)amplitude
+            : -(int32_t)amplitude;
+
+      // Gradually rise before returning to lowest position
+      case LED_TEXT_WEAVE_STAIRCASE:
+         return (int32_t)roundf(amplitude * (2.0f * phase - 1.0f));
+
+      default:
+         return 0;
+   }
+}
+
+// Update the current depth independently of horizontal scrolling
+static bool led_text_update_depth(
+   const led_text_depth_config_t *config,
+   int64_t now
+)
+{
+   int32_t previous_depth = s_current_depth;
+
+   // Fixed mode holds the text at the configured depth
+   if (config->mode == LED_TEXT_DEPTH_FIXED)
+   {
+      s_current_depth = config->fixed_depth;
+
+      // Re-render only necessary if these are different values
+      return s_current_depth != previous_depth;
+   }
+
+   // Correct current depth if movement boundaries have changed
+   if (s_current_depth < config->min_depth)
+   {
+      s_current_depth = config->min_depth;
+      s_depth_direction = 1;
+   }
+   else if (s_current_depth > config->max_depth)
+   {
+      s_current_depth = config->max_depth;
+      s_depth_direction = -1;
+   }
+
+   // Wait until configured depth movement interval has elapsed
+   if (now - s_last_depth_time_us < (int64_t)config->interval_ms * 1000)
+      return s_current_depth != previous_depth;
+
+   s_last_depth_time_us = now;
+
+   // Reverse direction when either depth boundary is reached
+   if (s_current_depth >= config->max_depth) s_depth_direction = -1;
+   else if (s_current_depth <= config->min_depth) s_depth_direction = 1;
+
+   s_current_depth += s_depth_direction;
+
+   return s_current_depth != previous_depth;
 }
 
 // Map a text pixel to its physical cube coordinates
 static esp_err_t led_text_map_pixel(
    size_t column,
-   size_t row,
+   int32_t row,
+   led_text_style_t style,
    size_t *x,
    size_t *y,
    size_t *z
 )
 {
-   if (!x || !y || !z || row >= LED_FONT_3x5_HEIGHT) return ESP_ERR_INVALID_ARG;
+   if (!x || !y || !z) return ESP_ERR_INVALID_ARG; 
+   if (row < 0 || row >= LED_CUBE_SIZE ||
+      column >= (size_t)led_text_get_display_width(style)) return ESP_ERR_INVALID_ARG;
 
 #if LED_TEXT_TEST_MODE
 // Single matrix: X/Y plane on layer 0
-   if (column >= LED_TEXT_TEST_WIDTH) return ESP_ERR_INVALID_ARG;
-
    *x = column;
-   *y = row + 1;
+   *y = (size_t)row;
    *z = 0;
 #else
-// Four vertical faces, traversed clockwise from (0,0)
-   if (column >= LED_TEXT_DISPLAY_WIDTH) return ESP_ERR_INVALID_ARG;
+   // Moving face: X/Z plane at the current Y depth
+   if (style == LED_TEXT_STYLE_MOVING_FACE)
+   {
+      *x = column;
+      *y = (size_t)s_current_depth;
+      *z = LED_CUBE_SIZE - 1 - (size_t)row;
+
+      return ESP_OK;
+   }
 
    // Front face: columns 0-7
    // Move L -> R (x:0 -> 7)
@@ -96,9 +223,9 @@ static esp_err_t led_text_map_pixel(
       *y = 28 - column;
    }
 
-   // Map the five glyph rows onto Z layers 5 though 1
-   // Row 0 is top of the letter; row 4 is the bottom
-   *z = 5 - row;
+   // Convert adjusted display row (0-7) into physical Z layer (7-0)
+   // Display row 0 represents the top of the cube
+   *z = LED_CUBE_SIZE - 1 - (size_t)row;
 #endif
 
    return ESP_OK;
@@ -107,13 +234,14 @@ static esp_err_t led_text_map_pixel(
 // Map an illuminated glyph pixel and assign its RGB color
 static esp_err_t led_text_set_pixel(
    size_t column,
-   size_t row,
+   int32_t row,
+   led_text_style_t style,
    led_cube_color_t color
 )
 {
    size_t x, y, z;
 
-   esp_err_t status = led_text_map_pixel(column, row, &x, &y, &z);
+   esp_err_t status = led_text_map_pixel(column, row, style, &x, &y, &z);
    if (status != ESP_OK) return status;
 
    return led_cube_set_voxel(x, y, z, color.red, color.green, color.blue);
@@ -123,17 +251,21 @@ static esp_err_t led_text_set_pixel(
 static esp_err_t led_text_draw_glyph(
    const led_font_3x5_glyph_t *glyph,
    int32_t start_column,
+   int32_t start_row,
+   led_text_style_t style,
    led_cube_color_t color
 )
 {
    if (!glyph) return ESP_ERR_INVALID_ARG;
 
-   const int32_t display_width = LED_TEXT_TEST_MODE
-      ? LED_TEXT_TEST_WIDTH
-      : LED_TEXT_DISPLAY_WIDTH;
+   const int32_t display_width = led_text_get_display_width(style);
 
    for (size_t row = 0; row < LED_FONT_3x5_HEIGHT; row++)
    {
+      // Apply vertical offset and skip rows outside the display
+      int32_t display_row = start_row + (int32_t)row;
+      if (display_row < 0 || display_row >= LED_CUBE_SIZE) continue;
+
       for (size_t col = 0; col < LED_FONT_3x5_WIDTH; col++)
       {
          if (!glyph->glyph[row][col]) continue; // voxel is not lit
@@ -142,7 +274,7 @@ static esp_err_t led_text_draw_glyph(
          int32_t column = start_column + (int32_t)col;
          if (column < 0 || column >= display_width) continue;
 
-         esp_err_t status = led_text_set_pixel((size_t)column, row, color);
+         esp_err_t status = led_text_set_pixel((size_t)column, display_row, style, color);
          if (status != ESP_OK) return status;
       }
    }
@@ -153,11 +285,9 @@ static esp_err_t led_text_draw_glyph(
 // Draw the message from R -> L using current scroll offset
 static esp_err_t led_text_draw_message(const led_text_config_t *config)
 {
-   if (config == NULL) return ESP_ERR_INVALID_ARG;
+   if (!config) return ESP_ERR_INVALID_ARG;
 
-   const int32_t display_width = LED_TEXT_TEST_MODE
-      ? LED_TEXT_TEST_WIDTH
-      : LED_TEXT_DISPLAY_WIDTH;
+   const int32_t display_width = led_text_get_display_width(config->style);
 
    for (size_t i = 0; config->message[i] != '\0'; i++)
    {
@@ -171,7 +301,31 @@ static esp_err_t led_text_draw_message(const led_text_config_t *config)
       int32_t start_column = display_width - s_scroll_offset
          + (int32_t)(i * LED_TEXT_CHARACTER_ADVANCE);
 
-      esp_err_t status = led_text_draw_glyph(glyph, start_column, config->character_colors[i]);
+      // Preserve original vertical positioning
+      int32_t start_row = LED_TEXT_TEST_MODE ? 1 : 2;
+
+      if (config-> style == LED_TEXT_STYLE_WEAVE)
+      {
+         // Positive weave offsets move characters upward
+         start_row -= led_text_get_weave_offset(i, &config->weave);
+
+         // Keep entire glyph visible when clipping is disabled
+         if (!config->weave.allow_clipping)
+         {
+            const int32_t max_start_row = LED_CUBE_SIZE - LED_FONT_3x5_HEIGHT;
+
+            if (start_row < 0) start_row = 0;
+            else if (start_row > max_start_row) start_row = max_start_row;
+         }
+      }
+
+      esp_err_t status = led_text_draw_glyph(
+         glyph, 
+         start_column, 
+         start_row,
+         config->style, 
+         config->character_colors[i]
+      );
       if (status != ESP_OK) return status;
    }
 
@@ -186,23 +340,57 @@ esp_err_t led_effect_text_step(void)
    if (status != ESP_OK) return status;
 
    int64_t now = esp_timer_get_time();
+   bool redraw = false;
 
-   // Wait until the configured interval has elapsed
-   if (now - s_last_scroll_time_us < (int64_t)config.scroll_interval_ms * 1000) return ESP_OK;
-   s_last_scroll_time_us = now;
+   // Rest animation state when selected style changes
+   if (config.style != s_last_style)
+   {
+      status = led_effect_text_init(true);
+      if (status != ESP_OK) return status;
 
-   const int32_t display_width = LED_TEXT_TEST_MODE
-      ? LED_TEXT_TEST_WIDTH
-      : LED_TEXT_DISPLAY_WIDTH;
+      s_last_style = config.style;
+      now = esp_timer_get_time();
+      redraw = true;
+   }
 
-   // Message width plus display width allows full entry and exit
-   int32_t message_width = (int32_t)strlen(config.message) 
+   const int32_t display_width = led_text_get_display_width(config.style);
+
+   // Calculate copmlete message width include character spacing
+   int32_t message_width = (int32_t)strlen(config.message)
       * LED_TEXT_CHARACTER_ADVANCE - LED_TEXT_CHARACTER_SPACING;
+
    int32_t max_scroll = message_width + display_width;
 
-   // Advance one column, restarting after the message exits
-   s_scroll_offset++;
-   if (s_scroll_offset > max_scroll) s_scroll_offset = 0;
+   // Advance horizontal scroll independently of other animations
+   if (now - s_last_scroll_time_us >= (int64_t)config.scroll_interval_ms * 1000)
+   {
+      s_last_scroll_time_us = now;
+
+      s_scroll_offset++;
+      if (s_scroll_offset > max_scroll) s_scroll_offset = 0;
+
+      redraw = true;
+   }
+   
+   // Advance vertical weaving
+   if (config.style == LED_TEXT_STYLE_WEAVE)
+   {
+      if (now - s_last_weave_time_us >= (int64_t)config.weave.interval_ms * 1000)
+      {
+         s_last_weave_time_us = now;
+         s_weave_phase++;
+         redraw = true;
+      }
+   }
+
+   // Update moving face depth independently of horizontal scrolling
+   if (config.style == LED_TEXT_STYLE_MOVING_FACE)
+   {
+      if (led_text_update_depth(&config.depth, now)) redraw = true;
+   }
+
+   // Don't render when no animation position has changed
+   if (!redraw) return ESP_OK;
 
    // Clear the previous frame before drawing the new position
    status = led_cube_clear();

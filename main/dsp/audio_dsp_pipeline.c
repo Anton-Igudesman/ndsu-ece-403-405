@@ -9,10 +9,9 @@
 
 #define AUDIO_SAMPLE_RATE_HZ 48000.0f
 
-// Reduce persistent low-band domincance that can flatten EQ shape
-// Possibly at the loss of bass detail below 10 * 46.875 Hz
-#define FFT_SKIP_LOW_BINS 10
-#define DSP_PIPELINE_TRACE_LOGS 0
+// Preserve full FFT spectrum for frequency band mapping
+#define FFT_SKIP_LOW_BINS 0
+#define DSP_PIPELINE_TRACE_LOGS 1
 #define DSP_PIPELINE_TRACE_DIVISOR 32U
 
 static const char *LOG_TAG = "audio_dsp";
@@ -29,6 +28,19 @@ static bool s_noise_floor_calibrated = false;
 static size_t s_calibration_frame_count = 0;
 
 #define DSP_CALIBRATION_FRAMES 30U
+
+// Frequency-dependent magnitude compensation
+static const float s_band_gains[SPECTRUM_NUM_BANDS] = 
+{
+   0.4f,
+   0.7f,
+   1.2f,
+   2.0f,
+   2.5f,
+   5.0f,
+   7.0f,
+   8.0f
+};
 
 // Find the strongest FFT bin within the specified interval [start, end)
 static void find_peak_bin(
@@ -387,6 +399,16 @@ static void smooth_raw_bands(float *bands, size_t num_bands)
    s_raw_smooth_initialized = true;
 }
 
+// Apply fixed frequency-dependent gain compensation
+static void apply_band_gains(float *bands, size_t num_bands)
+{
+   if (bands == NULL || num_bands == 0) return;
+
+   if (num_bands > SPECTRUM_NUM_BANDS) num_bands = SPECTRUM_NUM_BANDS;
+
+   for (size_t i = 0; i < num_bands; i++) bands[i] *= s_band_gains[i];
+}
+
 // Normalize conditioned bands into [0,1] range using running-max envelope
 static void normalize_bands_running_max(
    const float *bands_in,
@@ -420,7 +442,7 @@ static void normalize_bands_running_max(
       s_running_max *= running_max_decay;
 
       // Prevent normalization denom from collapsing too low during quiet
-      if (s_running_max < 50.0f) s_running_max = 50.0f;
+      if (s_running_max < 5000.0f) s_running_max = 5000.0f;
    }
 
    // Clamp normalized output to [0,1]
@@ -472,7 +494,7 @@ static void trace_pipeline_math_once(
 
    ESP_LOGI(
       LOG_TAG,
-      "DSP conditioning result (after gate/floor/smoothing), 8 bands: [%.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f]",
+      "DSP conditioning result (after gate/floor/smoothing/gain), 8 bands: [%.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f]",
       bands_conditioned[0], bands_conditioned[1], bands_conditioned[2], bands_conditioned[3],
       bands_conditioned[4], bands_conditioned[5], bands_conditioned[6], bands_conditioned[7]
    );
@@ -509,7 +531,7 @@ static esp_err_t map_condition_normalize_bands(
    esp_err_t status = map_fft_bins_to_bands(mags, bins, bands);
    if (status != ESP_OK) return status;
 
-   #if DSP_PIPE_LINE_TRACE_LOGS
+   #if DSP_PIPELINE_TRACE_LOGS
    for (size_t band_index = 0; band_index < SPECTRUM_NUM_BANDS; band_index++) 
       bands_mapped[band_index] = bands[band_index];
    #endif
@@ -530,6 +552,7 @@ static esp_err_t map_condition_normalize_bands(
 
    apply_soft_gate_and_floor(bands, SPECTRUM_NUM_BANDS, &gate_gain, &max_raw);
    smooth_raw_bands(bands, SPECTRUM_NUM_BANDS);
+   apply_band_gains(bands, SPECTRUM_NUM_BANDS);
 
    #if DSP_PIPELINE_TRACE_LOGS
    for (size_t band_index = 0; band_index < SPECTRUM_NUM_BANDS; band_index++)
