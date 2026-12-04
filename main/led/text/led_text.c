@@ -87,7 +87,7 @@ esp_err_t led_text_get_config(led_text_config_t *config)
 static void reset_character_colors(void)
 {
    for (size_t i = 0; i < LED_TEXT_MAX_LENGTH; i++)
-      s_text_config.character_colors[i] = s_default_text_config.default_color;
+      s_text_config.character_colors[i] = s_text_config.default_color;
 }
 
 // Reset character colors to factory default
@@ -129,13 +129,14 @@ esp_err_t led_text_set_message(const char *message)
    return ESP_OK;
 }
 
-// Update default color without modifying existing character colors
+// Update default color and apply to all characters
 esp_err_t led_text_set_default_color(led_cube_color_t color)
 {
    if (s_text_mutex == NULL) return ESP_ERR_INVALID_STATE;
    if (xSemaphoreTake(s_text_mutex, portMAX_DELAY) != pdTRUE) return ESP_FAIL;
 
    s_text_config.default_color = color;
+   reset_character_colors();
 
    xSemaphoreGive(s_text_mutex);
 

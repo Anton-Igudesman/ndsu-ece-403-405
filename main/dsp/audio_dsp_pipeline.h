@@ -26,4 +26,10 @@ esp_err_t audio_dsp_get_last_band_peaks(
    float *band_peak_mag_out,
    size_t num_bands);
 
+esp_err_t audio_dsp_load_calibration(void);
+esp_err_t audio_dsp_start_calibration(void);
+bool audio_dsp_is_calibrated(void);
+bool audio_dsp_is_calibrating(void);
+void audio_dsp_reset_processing_state(void);
+
 #endif

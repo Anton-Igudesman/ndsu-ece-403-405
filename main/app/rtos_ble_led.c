@@ -33,9 +33,9 @@ _Static_assert(AUDIO_FRAME_SIZE == FFT_FRAME_SIZE,
 
 #define DSP_SELF_TEST_MODE 0
 #define WEB_START_ON_BOOT 1
-#define DSP_DEBUG_LOGS 1
+#define DSP_DEBUG_LOGS 0
 #define MIC_DEBUG_MONITOR 0 // 1 enables debug mode for mic input
-#define LED_MATRIX_TEST_MODE 1
+#define LED_MATRIX_TEST_MODE 0
 #define LED_EFFECT_TEST_MODE 0 // 1 = cycle through effects excluding audio EQ vis
 #define LED_RMT_SINGLE_CHANNEL_TEST 0 // 1 = Layer 0 only, 0 = production RMT
 #define GPIO4_SCOPE_TEST_MODE 0 // Set to 1 to run GPIO4 scope test only
@@ -145,7 +145,7 @@ static esp_err_t mic_i2s_init(void)
    status = i2s_channel_init_std_mode(s_i2s_rx_chan, &std_config);
    if (status != ESP_OK) return status;
    
-   return i2s_channel_enable(s_i2s_rx_chan);
+   return ESP_OK;
 }
 
 // Reads I2S chunk, converts samples, pushes into audio buffer
@@ -192,6 +192,8 @@ static void led_task(void *arg)
    {
       // Non-blocking read of latest audio frame - keep last value if none available
       (void)xQueueReceive(s_led_audio_queue, &latest_audio, 0);
+
+
 
       esp_err_t status;
 
@@ -372,6 +374,17 @@ static void audio_update_ble_snapshot(const float *bands_norm)
    if (status != ESP_OK) app_log_error(LOG_TAG, "ble_telemetry_update_snapshot", status);
 }
 
+// Determine whether digital audio processing is required
+static bool digital_audio_processing_required(void)
+{
+   #if LED_MATRIX_TEST_MODE
+      return true;
+   #else
+      return led_controller_get_mode() == LED_MODE_AUDIO_EQ ||
+         audio_dsp_is_calibrating();
+   #endif
+}
+
 // Live mic -> audio buffer -> FFT -> bands
 static void audio_fft_live_task(void *arg)
 {
@@ -387,8 +400,56 @@ static void audio_fft_live_task(void *arg)
    }
 
    static uint32_t s_no_frame_count = 0;
+   bool microphone_active = false;
    while (true)
    {
+      // Stop acquisition and DSP processing when not required
+      if (!digital_audio_processing_required())
+      {
+         if (microphone_active)
+         {
+            status = i2s_channel_disable(s_i2s_rx_chan);
+
+            if (status != ESP_OK)
+            {
+               app_log_error(LOG_TAG, "i2s_channel_disable", status);
+               vTaskDelay(pdMS_TO_TICKS(50));
+               continue;
+            }
+
+            microphone_active = false;
+
+            // Discard any unconsumed audio frame
+            xQueueReset(s_led_audio_queue);
+
+            ESP_LOGI(LOG_TAG, "Digital audio processing stopped");
+         }
+
+         vTaskDelay(pdMS_TO_TICKS(50));
+         continue;
+      }
+
+      if (!microphone_active)
+      {
+         audio_buffer_init();
+         audio_dsp_reset_processing_state();
+
+         s_no_frame_count = 0;
+         s_fft_frame_counter = 0;
+
+         status = i2s_channel_enable(s_i2s_rx_chan);
+
+         if (status != ESP_OK)
+         {
+            app_log_error(LOG_TAG, "i2s_channel_enable", status);
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+         }
+
+         microphone_active = true;
+
+         ESP_LOGI(LOG_TAG, "Digital audio processing started");
+      }
       status = mic_read_and_push_samples();
       if (status != ESP_OK)
       {
@@ -483,6 +544,18 @@ void app_main(void)
       return;
    }
 
+   // Load persistent digital audio calibration
+   status = audio_dsp_load_calibration();
+
+   if (status != ESP_OK)
+   {
+      ESP_LOGW(
+         LOG_TAG,
+         "Digital calibration unavailable: %s",
+         esp_err_to_name(status)
+      );
+   }
+
    // Initialize eight physical LED layers and logical cube interface
    status = led_cube_hardware_init();
 
@@ -509,7 +582,7 @@ void app_main(void)
    }
 
    // Initialize LED controller with default startup mode
-   status = led_controller_init(LED_MODE_AUDIO_EQ);
+   status = led_controller_init(LED_MODE_OFF);
    if (status != ESP_OK)
    {
       ESP_LOGE(
@@ -582,6 +655,15 @@ void app_main(void)
    }
 
    #if MIC_DEBUG_MONITOR
+   // Enable microphone acquisition for standalone debugging
+   status = i2s_channel_enable(s_i2s_rx_chan);
+
+   if (status != ESP_OK)
+   {
+      app_log_error(LOG_TAG, "i2s_channel_enable", status);
+      return;
+   }
+
    status = self_test_start_mic_monitor(s_i2s_rx_chan);
    if (status != ESP_OK)
    {

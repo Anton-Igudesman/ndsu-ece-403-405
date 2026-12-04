@@ -1,6 +1,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <math.h>
+#include <stdatomic.h>
+
+#include "nvs.h"
 
 #include "esp_log.h"
 #include "audio_buffer.h"
@@ -22,10 +25,23 @@ static float s_last_band_peak_mag[SPECTRUM_NUM_BANDS] = {0};
 static bool s_last_band_peaks_valid = false;
 static uint32_t s_trace_frame_counter = 0;
 
-// Per-band microphone noise floor measured during startup calibration
+// Transient smoothing and normalization state
+static bool s_raw_smooth_initialized = false;
+static float s_raw_bands_smooth[SPECTRUM_NUM_BANDS] = {0};
+static float s_running_max = 1.0f;
+
+// Persistent per-band microphone noise floor
 static float s_noise_floor[SPECTRUM_NUM_BANDS] = {0};
-static bool s_noise_floor_calibrated = false;
+static atomic_bool s_noise_floor_calibrated = false;
 static size_t s_calibration_frame_count = 0;
+
+// Explicit calibration request and temporary measurements
+static atomic_bool s_calibration_requested = false;
+static float s_calibration_sum[SPECTRUM_NUM_BANDS] = {0};
+
+// Persistent calibration storage
+#define DSP_NVS_NAMESPACE "audio_cal"
+#define DSP_NVS_KEY "digital_v1"
 
 #define DSP_CALIBRATION_FRAMES 30U
 
@@ -41,6 +57,125 @@ static const float s_band_gains[SPECTRUM_NUM_BANDS] =
    7.0f,
    8.0f
 };
+
+// Save digital noise floor calibration to persistent storage
+static esp_err_t save_noise_floor(const float *noise_floor)
+{
+   if (noise_floor == NULL) return ESP_ERR_INVALID_ARG;
+
+   nvs_handle_t handle;
+
+   esp_err_t status = nvs_open(
+      DSP_NVS_NAMESPACE,
+      NVS_READWRITE,
+      &handle
+   );
+
+   if (status != ESP_OK) return status;
+
+   status = nvs_set_blob(
+      handle,
+      DSP_NVS_KEY,
+      noise_floor,
+      sizeof(s_noise_floor)
+   );
+
+   if (status == ESP_OK) status = nvs_commit(handle);
+
+   nvs_close(handle);
+
+   return status;
+}
+
+// Load and validate previously saved digital calibration
+esp_err_t audio_dsp_load_calibration(void)
+{
+   nvs_handle_t handle;
+
+   esp_err_t status = nvs_open(
+      DSP_NVS_NAMESPACE,
+      NVS_READONLY,
+      &handle
+   );
+
+   if (status != ESP_OK) return status;
+
+   float noise_floor[SPECTRUM_NUM_BANDS] = {0};
+   size_t length = sizeof(noise_floor);
+
+   status = nvs_get_blob(
+      handle,
+      DSP_NVS_KEY,
+      noise_floor,
+      &length
+   );
+
+   nvs_close(handle);
+
+   if (status != ESP_OK) return status;
+   if (length != sizeof(noise_floor)) return ESP_ERR_INVALID_SIZE;
+
+   // Validate all stored values before applying calibration
+   for (size_t i = 0; i < SPECTRUM_NUM_BANDS; i++)
+   {
+      if (!isfinite(noise_floor[i]) || noise_floor[i] < 0.0f)
+         return ESP_ERR_INVALID_ARG;
+   }
+
+   for (size_t i = 0; i < SPECTRUM_NUM_BANDS; i++)
+      s_noise_floor[i] = noise_floor[i];
+
+   atomic_store(&s_noise_floor_calibrated, true);
+
+   ESP_LOGI(LOG_TAG, "Loaded saved digital audio calibration");
+
+   return ESP_OK;
+}
+
+// Request calibration through the existing FFT processing task
+esp_err_t audio_dsp_start_calibration(void)
+{
+   bool expected = false;
+
+   // Reject overlapping calibration requests
+   if (!atomic_compare_exchange_strong(
+      &s_calibration_requested,
+      &expected,
+      true
+   )) return ESP_ERR_INVALID_STATE;
+
+   ESP_LOGI(LOG_TAG, "Digital audio calibration requested");
+
+   return ESP_OK;
+}
+
+// Report whether valid noise floor calibration is available
+bool audio_dsp_is_calibrated(void)
+{
+   return atomic_load(&s_noise_floor_calibrated);
+}
+
+// Report whether digital calibration is requested or running
+bool audio_dsp_is_calibrating(void)
+{
+   return atomic_load(&s_calibration_requested);
+}
+
+// Reset transient DSP state while preserving persistent calibration
+void audio_dsp_reset_processing_state(void)
+{
+   s_raw_smooth_initialized = false;
+   s_running_max = 1.0f;
+   s_last_band_peaks_valid = false;
+   s_trace_frame_counter = 0;
+
+   for (size_t i = 0; i < SPECTRUM_NUM_BANDS; i++)
+   {
+      s_raw_bands_smooth[i] = 0.0f;
+      s_last_band_peak_hz[i] = 0.0f;
+      s_last_band_peak_mag[i] = 0.0f;
+   }
+}
 
 // Find the strongest FFT bin within the specified interval [start, end)
 static void find_peak_bin(
@@ -278,7 +413,7 @@ static bool calibrate_noise_floor(
    if (num_bands > SPECTRUM_NUM_BANDS) num_bands = SPECTRUM_NUM_BANDS;
 
    // Accumulate raw band magnitudes while the microphone is quiet
-   for (size_t i = 0; i < num_bands; i++) s_noise_floor[i] += bands[i];
+   for (size_t i = 0; i < num_bands; i++) s_calibration_sum[i] += bands[i];
 
    s_calibration_frame_count++;
 
@@ -292,9 +427,31 @@ static bool calibrate_noise_floor(
    if (s_calibration_frame_count < DSP_CALIBRATION_FRAMES) return false;
 
    // Convert accumulated magnitudes into an average noise floor per band
-   for (size_t i = 0; i < num_bands; i++) s_noise_floor[i] /= (float)DSP_CALIBRATION_FRAMES;
+   for (size_t i = 0; i < num_bands; i++) s_calibration_sum[i] /= (float)DSP_CALIBRATION_FRAMES;
 
-   s_noise_floor_calibrated = true;
+   // Persist calibration before applying to DSP pipeline
+   esp_err_t status = save_noise_floor(s_calibration_sum);
+
+   if (status == ESP_OK)
+   {
+      for (size_t i = 0; i < num_bands; i++) s_noise_floor[i] = s_calibration_sum[i];
+      atomic_store(&s_noise_floor_calibrated, true);
+   }
+   else
+   {
+      ESP_LOGE(
+         LOG_TAG,
+         "Failed to save digital calibration: %s",
+         esp_err_to_name(status)
+      );
+   }
+
+   // Reset temporary measurents for the next calibration request
+   for (size_t i = 0; i < SPECTRUM_NUM_BANDS; i++) s_calibration_sum[i] = 0.0f;
+   s_calibration_frame_count = 0;
+   atomic_store(&s_calibration_requested, false);
+
+   if (status != ESP_OK) return false;
 
    ESP_LOGI(
       LOG_TAG,
@@ -367,10 +524,6 @@ static void smooth_raw_bands(float *bands, size_t num_bands)
    if (bands == NULL || num_bands == 0) return;
 
    if (num_bands > SPECTRUM_NUM_BANDS) num_bands = SPECTRUM_NUM_BANDS;
-
-   // Persistent per-band state across frames
-   static bool s_raw_smooth_initialized = false;
-   static float s_raw_bands_smooth[SPECTRUM_NUM_BANDS] = {0};
    
    const float attack_alpha = 0.80f;
    const float release_alpha = 0.30f;
@@ -420,9 +573,6 @@ static void normalize_bands_running_max(
    if (bands_in == NULL || bands_out == NULL || num_bands == 0) return;
 
    if (num_bands > SPECTRUM_NUM_BANDS) num_bands = SPECTRUM_NUM_BANDS;
-
-   // Persistent envelope state across frames
-   static float s_running_max = 1.0f;
 
    // Frame peak from conditioned/smoothed bands
    float frame_max = 0.0f;
@@ -536,8 +686,8 @@ static esp_err_t map_condition_normalize_bands(
       bands_mapped[band_index] = bands[band_index];
    #endif
 
-   // Calibrate the actual quiet FFT magnitude of each frequency band at startup
-   if (!s_noise_floor_calibrated)
+   // Calibrate the FFT magnitude of individual bands when requested
+   if (atomic_load(&s_calibration_requested))
    {
       (void)calibrate_noise_floor(
          bands,

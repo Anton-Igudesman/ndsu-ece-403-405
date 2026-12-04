@@ -7,12 +7,13 @@
 #include "text/led_text.h"
 
 #include <stdbool.h>
+#include <stdatomic.h>
 
 // -------------------------------
 // --- Module Scope Definitions --
 // -------------------------------
 
-static led_mode_t s_active_mode = LED_MODE_OFF;
+static _Atomic(led_mode_t) s_active_mode = LED_MODE_OFF;
 static led_mode_t s_pending_mode = LED_MODE_OFF;
 static bool s_initialized = false;
 static bool s_transitioning = false;
@@ -117,7 +118,7 @@ esp_err_t led_controller_set_mode(led_mode_t mode)
 }
 
 // Return the currently active LED mode
-led_mode_t led_controller_get_mode(void) {return s_active_mode;}
+led_mode_t led_controller_get_mode(void) { return atomic_load(&s_active_mode); }
 
 // Report whether an LED mode transition is in progress
 bool led_controller_is_transitioning(void) { return s_transitioning; }

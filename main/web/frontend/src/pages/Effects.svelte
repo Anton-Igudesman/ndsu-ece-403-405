@@ -1,13 +1,13 @@
 <script>
   import { onMount } from 'svelte';
 
-  /** @typedef {'Blink' | 'Fade' | 'Breathe' | 'Pockets' | 'Text'} EffectTab */
+  /** @typedef {'Blink' | 'Fade' | 'Breathe' | 'Pockets' | 'Text' | 'Audio EQ'} EffectTab */
 
   /** @type {EffectTab} */
   let activeTab = 'Blink';
 
   /** @type {EffectTab[]} */
-  const effects = ['Blink', 'Fade', 'Breathe', 'Pockets', 'Text'];
+  const effects = ['Blink', 'Fade', 'Breathe', 'Pockets', 'Text', 'Audio EQ'];
 
   // Effects Dashboard WebSocket connection and ownership state
   /** @type {WebSocket | null} */
@@ -99,6 +99,24 @@
     interval_ms: 150
   };
 
+  // Audio EQ configuration
+  let eqConfigLoaded = false;
+  let eqSavePending = false;
+  let eqStatus = '';
+
+  let eqLowLevels = 3;
+  let eqMidLevels = 3;
+  let eqHighLevels = 2;
+
+  let eqLowColor = '#00ff00';
+  let eqMidColor = '#ffff00';
+  let eqHighColor = '#ff0000';
+  let eqModePending = false;
+
+  // Track digital audio calibration requests
+  let eqCalibrationPending = false;
+  let eqCalibrationStatus = '';
+
   // Connect to the ESP32's existing terminal WebSocket
   function connectEffectsSocket() {
     // Determine whether this device can take control as an administrator
@@ -154,6 +172,10 @@
       // Retrieve saved scrolling text configuration
       textConfigLoaded = false;
       effectsSocket?.send(JSON.stringify({ action: 'text_get_config' }));
+
+      // Retrieve saved Audio EQ configuration
+      eqConfigLoaded = false;
+      effectsSocket?.send(JSON.stringify({ action: 'eq_get_config' }));
     };
 
     // Process controller mode and ownership updates
@@ -240,6 +262,21 @@
           effectsSocket?.send(JSON.stringify({ action: 'get_mode' }));
         }
 
+        // Process Audio EQ activation and deactivation acknowledgments
+        if (message.event === 'eq_activation_result' ||
+            message.event === 'eq_deactivation_result') {
+          eqModePending = false;
+
+          if (message.success !== true) {
+            eqStatus = `Audio EQ mode change failed: ${message.error ?? 'Unknown error'}`;
+          } else {
+            eqStatus = '';
+          }
+
+          // Refresh the controller's actual operating mode
+          effectsSocket?.send(JSON.stringify({ action: 'get_mode' }));
+        }
+
         // Process Text activation and deactivation acknowledgments
         if (message.event === 'text_activation_result' ||
             message.event === 'text_deactivation_result') {
@@ -277,6 +314,29 @@
             // Read back the configuration confirmed by the ESP32
             effectsSocket?.send(JSON.stringify({ action: 'text_get_config' }));
           }
+        }
+
+        // Process Audio EQ configuration save result
+        if (message.event === 'eq_save_result') {
+          eqSavePending = false;
+          console.log('EQ save response:', message);
+
+          if (message.success !== true) {
+            eqStatus = `Audio EQ update failed: ${message.error ?? 'Unknown error'}`;
+          } else {
+            eqStatus = 'Audio EQ settings updated successfully';
+
+            // Read back the configuration confirmed by the ESP32
+            effectsSocket?.send(JSON.stringify({ action: 'eq_get_config' }));
+          }
+        }
+        
+        // Process digital audio calibration acknowledgment
+        if (message.event === 'eq_calibration_result') {
+          eqCalibrationPending = false;
+
+          if (message.success === true) eqCalibrationStatus = 'Calibration requested. Keep the environment quiet';
+          else eqCalibrationStatus = `Calibration request failed: ${message.error ?? 'Unknown error'}`;
         }
 
         // Load saved Fade configurations returned by the ESP32
@@ -345,6 +405,26 @@
 
           textConfigLoaded = true;
         }
+
+        // Load Audio EQ settings returned by the ESP32
+        if (message.event === 'eq_config' && 
+            message.success === true &&
+            Number.isInteger(message.low_levels) &&
+            Number.isInteger(message.mid_levels) &&
+            Number.isInteger(message.high_levels) &&
+            message.low_color &&
+            message.mid_color &&
+            message.high_color) {
+              eqLowLevels = message.low_levels;
+              eqMidLevels = message.mid_levels;
+              eqHighLevels = message.high_levels;
+
+              eqLowColor = rgbToHex(message.low_color);
+              eqMidColor = rgbToHex(message.mid_color);
+              eqHighColor = rgbToHex(message.high_color);
+
+              eqConfigLoaded = true;
+        }
       } catch (error) {
         console.error('Invalid Effects WebSocket message:', error);
       }
@@ -374,6 +454,14 @@
       textSavePending = false;
       textModePending = false;
       textStatus = '';
+
+      // Discard pending Audio EQ operations and require fresh configuration
+      eqConfigLoaded = false;
+      eqSavePending = false;
+      eqStatus = '';
+      eqModePending = false;
+      eqCalibrationPending = false;
+      eqCalibrationStatus = '';
     };
   }
 
@@ -570,6 +658,33 @@
     }));
   }
 
+  // Save the Audio EQ zone configuration to the ESP32
+  function saveEqConfig() {
+    if (!effectsSocket || effectsSocket.readyState !== WebSocket.OPEN)
+      return;
+
+    if (!isEffectsOwner || !eqConfigLoaded || eqSavePending)
+      return;
+
+    if (eqLowLevels + eqMidLevels + eqHighLevels !== 8) {
+      eqStatus = 'LED allocations must total 8';
+      return;
+    }
+
+    eqSavePending = true;
+    eqStatus = '';
+
+    effectsSocket.send(JSON.stringify({
+      action: 'eq_save_config',
+      low_levels: eqLowLevels,
+      mid_levels: eqMidLevels,
+      high_levels: eqHighLevels,
+      low_color: hexToRgb(eqLowColor),
+      mid_color: hexToRgb(eqMidColor),
+      high_color: hexToRgb(eqHighColor)
+    }));
+  }
+
   // Activate or deactivate Blink based on the ESP32's reported mode
   function toggleBlink() {
     if (!effectsSocket || effectsSocket.readyState !== WebSocket.OPEN)
@@ -710,6 +825,41 @@
     textStatus = '';
 
     effectsSocket.send(JSON.stringify({ action }));
+  }
+
+  // Activate or deactivate Audio EQ through the existing LED controller
+  function toggleEq() {
+    if (!effectsSocket || effectsSocket.readyState !== WebSocket.OPEN)
+      return;
+
+    if (!isEffectsOwner || !eqConfigLoaded ||
+        effectsTransitioning || eqModePending)
+      return;
+
+    const action = activeLedMode === 'audio_eq'
+      ? 'eq_deactivate'
+      : 'eq_activate';
+
+    eqModePending = true;
+    eqStatus = '';
+
+    effectsSocket.send(JSON.stringify({ action }));
+  }
+
+  // Request digital microphone noise floor calibration
+  function calibrateDigitalAudio() {
+    if (!effectsSocket || effectsSocket.readyState !== WebSocket.OPEN)
+      return;
+
+    if (!isEffectsOwner || eqCalibrationPending)
+      return;
+
+    eqCalibrationPending = true;
+    eqCalibrationStatus = '';
+
+    effectsSocket.send(JSON.stringify({
+      action: 'eq_calibrate'
+    }));
   }
 
   // Request or release LED control through the existing Terminal WebSocket
@@ -1161,7 +1311,11 @@
         <input
           id="text-default-color"
           type="color"
-          bind:value={textDefaultColor}
+          value={textDefaultColor}
+          oninput={(event) => {
+            textDefaultColor = event.currentTarget.value;
+            textCharacterColors = Array(12).fill(textDefaultColor);
+          }}
           disabled={!textConfigLoaded || !isEffectsOwner}
           class="mt-3 h-14 w-full cursor-pointer rounded-lg border border-slate-700 bg-transparent"
         />
@@ -1553,6 +1707,198 @@
       >
         {activeLedMode === 'text' ? 'Deactivate Text' : 'Activate Text'}
       </button>
+
+  {:else if activeTab === 'Audio EQ'}
+
+    <!-- Configure Audio EQ LED zones -->
+    <div class="mt-6">
+
+      <!-- Low frequency zone -->
+      <div>
+        <div class="flex items-center justify-between">
+          <label
+            for="eq-low-levels"
+            class="text-sm font-medium text-slate-300"
+          >
+            Low Frequency Zone
+          </label>
+
+          <span class="text-sm text-slate-400">
+            {eqLowLevels} LEDs
+          </span>
+        </div>
+
+        <div class="mt-3 flex items-center gap-4">
+          <input
+            id="eq-low-levels"
+            type="range"
+            min="0"
+            max="8"
+            step="1"
+            bind:value={eqLowLevels}
+            disabled={!eqConfigLoaded || !isEffectsOwner || eqSavePending}
+            style:accent-color={eqLowColor}
+            class="w-full cursor-pointer"
+          />
+
+          <input
+            type="color"
+            bind:value={eqLowColor}
+            disabled={!eqConfigLoaded || !isEffectsOwner || eqSavePending}
+            class="h-12 w-16 cursor-pointer rounded-lg border border-slate-700 bg-transparent"
+          />
+        </div>
+      </div>
+
+      <!-- Mid frequency zone -->
+      <div class="mt-6">
+        <div class="flex items-center justify-between">
+          <label
+            for="eq-mid-levels"
+            class="text-sm font-medium text-slate-300"
+          >
+            Mid Frequency Zone
+          </label>
+
+          <span class="text-sm text-slate-400">
+            {eqMidLevels} LEDs
+          </span>
+        </div>
+
+        <div class="mt-3 flex items-center gap-4">
+          <input
+            id="eq-mid-levels"
+            type="range"
+            min="0"
+            max="8"
+            step="1"
+            bind:value={eqMidLevels}
+            disabled={!eqConfigLoaded || !isEffectsOwner || eqSavePending}
+            style:accent-color={eqMidColor}
+            class="w-full cursor-pointer"
+          />
+
+          <input
+            type="color"
+            bind:value={eqMidColor}
+            disabled={!eqConfigLoaded || !isEffectsOwner || eqSavePending}
+            class="h-12 w-16 cursor-pointer rounded-lg border border-slate-700 bg-transparent"
+          />
+        </div>
+      </div>
+
+      <!-- High frequency zone -->
+      <div class="mt-6">
+        <div class="flex items-center justify-between">
+          <label
+            for="eq-high-levels"
+            class="text-sm font-medium text-slate-300"
+          >
+            High Frequency Zone
+          </label>
+
+          <span class="text-sm text-slate-400">
+            {eqHighLevels} LEDs
+          </span>
+        </div>
+
+        <div class="mt-3 flex items-center gap-4">
+          <input
+            id="eq-high-levels"
+            type="range"
+            min="0"
+            max="8"
+            step="1"
+            bind:value={eqHighLevels}
+            disabled={!eqConfigLoaded || !isEffectsOwner || eqSavePending}
+            style:accent-color={eqHighColor}
+            class="w-full cursor-pointer"
+          />
+
+          <input
+            type="color"
+            bind:value={eqHighColor}
+            disabled={!eqConfigLoaded || !isEffectsOwner || eqSavePending}
+            class="h-12 w-16 cursor-pointer rounded-lg border border-slate-700 bg-transparent"
+          />
+        </div>
+      </div>
+
+      <!-- Display total LED allocation -->
+      <div class="mt-6 rounded-lg bg-slate-800 p-4">
+        <div class="flex items-center justify-between">
+          <span class="text-sm font-medium text-slate-300">
+            LED Allocation
+          </span>
+
+          <span
+            class={`text-sm font-semibold ${
+              eqLowLevels + eqMidLevels + eqHighLevels === 8
+                ? 'text-green-400'
+                : 'text-red-400'
+            }`}
+          >
+            {eqLowLevels + eqMidLevels + eqHighLevels} / 8
+          </span>
+        </div>
+      </div>
+
+      <!-- Save Audio EQ configuration -->
+      <button
+        type="button"
+        onclick={saveEqConfig}
+        disabled={!effectsConnected || !isEffectsOwner ||
+                  !eqConfigLoaded || eqSavePending ||
+                  eqLowLevels + eqMidLevels + eqHighLevels !== 8}
+        class="mt-6 w-full rounded-lg bg-green-600 px-6 py-3 font-semibold text-white hover:bg-green-500 disabled:opacity-50"
+      >
+        {eqSavePending ? 'Saving...' : 'Save Audio EQ'}
+      </button>
+
+      <!-- Digital microphone noise floor calibration -->
+      <button
+        type="button"
+        onclick={calibrateDigitalAudio}
+        disabled={!effectsConnected || !isEffectsOwner ||
+                  eqCalibrationPending}
+        class="mt-6 w-full rounded-lg bg-slate-700 px-6 py-3 font-semibold text-white hover:bg-slate-600 disabled:opacity-50"
+      >
+        {eqCalibrationPending
+          ? 'Requesting Calibration...'
+          : 'Calibrate Digital Audio'}
+      </button>
+
+      {#if eqCalibrationStatus}
+        <p class="mt-3 text-center text-sm text-slate-300">
+          {eqCalibrationStatus}
+        </p>
+      {/if}
+
+      <!-- Activate or deactivate Audio EQ -->
+      <button
+        type="button"
+        onclick={toggleEq}
+        disabled={!effectsConnected ||
+                  !isEffectsOwner ||
+                  !eqConfigLoaded ||
+                  activeLedMode === 'unknown' ||
+                  effectsTransitioning ||
+                  eqModePending}
+        class="mt-8 w-full rounded-lg bg-blue-600 px-6 py-3 font-semibold text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {activeLedMode === 'audio_eq'
+          ? 'Deactivate Audio EQ'
+          : 'Activate Audio EQ'}
+      </button>
+
+      <!-- Display firmware command result -->
+      {#if eqStatus}
+        <p class="mt-3 text-center text-sm text-slate-300">
+          {eqStatus}
+        </p>
+      {/if}
+
+    </div>
 
   {/if}
   </div>

@@ -5,6 +5,8 @@
 #include "led_controller.h"
 #include "effects/led_effects.h"
 #include "text/led_text.h"
+#include "led_cube_renderer.h"
+#include "audio_dsp_pipeline.h"
 
 #include <stdbool.h>
 #include <string.h>
@@ -134,6 +136,36 @@ static esp_err_t handle_fade_activate(
 
 // Deactivate Fade through the existing LED controller
 static esp_err_t handle_fade_deactivate(
+   httpd_req_t *request,
+   const cJSON *root
+);
+
+// Save Audio EQ zone configuration
+static esp_err_t handle_eq_save_config(
+   httpd_req_t *request,
+   const cJSON *root
+);
+
+// Retrieve Audio EQ zone configuration
+static esp_err_t handle_eq_get_config(
+   httpd_req_t *request,
+   const cJSON *root
+);
+
+// Activate Audio EQ through the existing LED controller
+static esp_err_t handle_eq_activate(
+   httpd_req_t *request,
+   const cJSON *root
+);
+
+// Deactivate Audio EQ through the existing LED controller
+static esp_err_t handle_eq_deactivate(
+   httpd_req_t *request,
+   const cJSON *root
+);
+
+// Request digital audio noise floor calibration
+static esp_err_t handle_eq_calibrate(
    httpd_req_t *request,
    const cJSON *root
 );
@@ -959,6 +991,179 @@ static esp_err_t handle_fade_deactivate(
    return led_controller_set_mode(LED_MODE_OFF);
 }
 
+// Save Audio EQ zone configuration
+static esp_err_t handle_eq_save_config(
+   httpd_req_t *request,
+   const cJSON *root
+)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
+
+   int socket_fd = httpd_req_to_sockfd(request);
+
+   // Only the current terminal owner may modify Audio EQ configuration
+   if (!terminal_session_manager_is_owner(socket_fd))
+      return ESP_ERR_INVALID_STATE;
+
+   uint32_t low_levels;
+   uint32_t mid_levels;
+   uint32_t high_levels;
+
+   // Validate LED allocations
+   if (get_web_uint_param(root, "low_levels", LED_CUBE_SIZE, &low_levels) != ESP_OK ||
+      get_web_uint_param(root, "mid_levels", LED_CUBE_SIZE, &mid_levels) != ESP_OK ||
+      get_web_uint_param(root, "high_levels", LED_CUBE_SIZE, &high_levels) != ESP_OK)
+      return ESP_ERR_INVALID_ARG;
+
+   // Validate all three colors
+   led_cube_color_t low_color;
+   led_cube_color_t mid_color;
+   led_cube_color_t high_color;
+
+   if (get_web_rgb_color(root, "low_color", &low_color) != ESP_OK ||
+      get_web_rgb_color(root, "mid_color", &mid_color) != ESP_OK ||
+      get_web_rgb_color(root, "high_color", &high_color) != ESP_OK)
+      return ESP_ERR_INVALID_ARG;
+
+   led_cube_eq_config_t config =
+   {
+      .low_levels = (size_t)low_levels,
+      .mid_levels = (size_t)mid_levels,
+      .high_levels = (size_t)high_levels,
+      .low_color = low_color,
+      .mid_color = mid_color,
+      .high_color = high_color
+   };
+
+   // Renderer validates that the three allocations total eight LEDs
+   esp_err_t status = led_cube_renderer_set_eq_config(&config);
+   if (status != ESP_OK) return status;
+
+   cJSON *response = cJSON_CreateObject();
+   if (response == NULL) return ESP_ERR_NO_MEM;
+
+   cJSON_AddStringToObject(response, "event", "eq_save_result");
+   cJSON_AddBoolToObject(response, "success", true);
+
+   status = send_websocket_json(
+      socket_fd,
+      response
+   );
+
+   cJSON_Delete(response);
+
+   return status;
+}
+
+// Retrieve Audio EQ zone configuration
+static esp_err_t handle_eq_get_config(
+   httpd_req_t *request,
+   const cJSON *root
+)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
+
+   led_cube_eq_config_t config;
+
+   esp_err_t status = led_cube_renderer_get_eq_config(&config);
+   if (status != ESP_OK) return status;
+
+   cJSON *response = cJSON_CreateObject();
+   if (response == NULL) return ESP_ERR_NO_MEM;
+
+   cJSON_AddStringToObject(response, "event", "eq_config");
+   cJSON_AddBoolToObject(response, "success", true);
+
+   cJSON_AddNumberToObject(response, "low_levels", config.low_levels);
+   cJSON_AddNumberToObject(response, "mid_levels", config.mid_levels);
+   cJSON_AddNumberToObject(response, "high_levels", config.high_levels);
+
+   cJSON *low_color = cJSON_AddObjectToObject(response, "low_color");
+   cJSON *mid_color = cJSON_AddObjectToObject(response, "mid_color");
+   cJSON *high_color = cJSON_AddObjectToObject(response, "high_color");
+
+   if (low_color == NULL || mid_color == NULL || high_color == NULL)
+   {
+      cJSON_Delete(response);
+      return ESP_ERR_NO_MEM;
+   }
+
+   cJSON_AddNumberToObject(low_color, "r", config.low_color.red);
+   cJSON_AddNumberToObject(low_color, "g", config.low_color.green);
+   cJSON_AddNumberToObject(low_color, "b", config.low_color.blue);
+
+   cJSON_AddNumberToObject(mid_color, "r", config.mid_color.red);
+   cJSON_AddNumberToObject(mid_color, "g", config.mid_color.green);
+   cJSON_AddNumberToObject(mid_color, "b", config.mid_color.blue);
+
+   cJSON_AddNumberToObject(high_color, "r", config.high_color.red);
+   cJSON_AddNumberToObject(high_color, "g", config.high_color.green);
+   cJSON_AddNumberToObject(high_color, "b", config.high_color.blue);
+
+   status = send_websocket_json(
+      httpd_req_to_sockfd(request),
+      response
+   );
+
+   cJSON_Delete(response);
+
+   return status;
+}
+
+// Activate Audio EQ through the existing LED controller
+static esp_err_t handle_eq_activate(
+   httpd_req_t *request,
+   const cJSON *root
+)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
+
+   int socket_fd = httpd_req_to_sockfd(request);
+
+   // Only the current terminal owner may activate Audio EQ
+   if (!terminal_session_manager_is_owner(socket_fd))
+      return ESP_ERR_INVALID_STATE;
+
+   return led_controller_set_mode(LED_MODE_AUDIO_EQ);
+}
+
+// Deactivate Audio EQ through the existing LED controller
+static esp_err_t handle_eq_deactivate(
+   httpd_req_t *request,
+   const cJSON *root
+)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
+
+   int socket_fd = httpd_req_to_sockfd(request);
+
+   // Only the current terminal owner may deactivate Audio EQ
+   if (!terminal_session_manager_is_owner(socket_fd))
+      return ESP_ERR_INVALID_STATE;
+
+   // Only deactivate when Audio EQ is the active mode
+   if (led_controller_is_transitioning() ||
+      led_controller_get_mode() != LED_MODE_AUDIO_EQ)
+      return ESP_ERR_INVALID_STATE;
+
+   return led_controller_set_mode(LED_MODE_OFF);
+}
+
+static esp_err_t handle_eq_calibrate(
+   httpd_req_t *request,
+   const cJSON *root
+)
+{
+   if (request == NULL) return ESP_ERR_INVALID_ARG;
+
+   int socket_fd = httpd_req_to_sockfd(request);
+
+   // Only the current terminal owner may request calibration
+   if (!terminal_session_manager_is_owner(socket_fd)) return ESP_ERR_INVALID_STATE;
+
+   return audio_dsp_start_calibration();
+}
+
 // Activate scrolling text using the saved configuration
 static esp_err_t handle_text_activate(
    httpd_req_t *request,
@@ -1433,6 +1638,11 @@ static const terminal_action_entry_t s_terminal_actions[] =
    {"fade_get_layer", "fade_layer_config", handle_fade_get_layer, false, false},
    {"fade_activate", "fade_activation_result", handle_fade_activate, false, false},
    {"fade_deactivate", "fade_deactivation_result", handle_fade_deactivate, false, false},
+   {"eq_save_config", "eq_save_result", handle_eq_save_config, false, false},
+   {"eq_get_config", "eq_config", handle_eq_get_config, false, false},
+   {"eq_activate", "eq_activation_result", handle_eq_activate, false, false},
+   {"eq_deactivate", "eq_deactivation_result", handle_eq_deactivate, false, false},
+   {"eq_calibrate", "eq_calibration_result", handle_eq_calibrate, false, false},
    {"text_activate", "text_activation_result", handle_text_activate, false, false},
    {"text_deactivate", "text_deactivation_result", handle_text_deactivate, false, false},
    {"text_set_message", "text_message_result", handle_text_set_message, false, false},
@@ -2613,6 +2823,8 @@ static esp_err_t terminal_websocket_handler(httpd_req_t *request)
       strcmp(event, "blink_save_result") == 0 ||
       strcmp(event, "fade_layer_config") == 0 ||
       strcmp(event, "text_config") == 0 ||
+      strcmp(event, "eq_config") == 0 ||
+      strcmp(event, "eq_save_result") == 0 ||
       strcmp(event, "fade_save_result") == 0)) return status;
 
    return send_websocket_response(
