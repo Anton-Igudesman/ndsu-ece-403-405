@@ -63,3 +63,11 @@ size_t eq_band_to_height(float normalized_band_level);
 esp_err_t led_cube_render_eq(
    const float *bands_norm
 );
+
+// Initialize independent Analog Pulse configuration
+esp_err_t led_cube_renderer_analog_init(void);
+esp_err_t led_cube_renderer_set_analog_config(const led_cube_eq_config_t *config);
+esp_err_t led_cube_renderer_get_analog_config(led_cube_eq_config_t *config);
+
+// Render three normalized analog frequency band amplitudes
+esp_err_t led_cube_render_analog_pulse(const float *bands_norm);

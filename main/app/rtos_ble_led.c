@@ -19,6 +19,7 @@
 #include "dsp/audio_buffer.h"
 #include "dsp/fft_engine.h"
 #include "dsp/audio_dsp_pipeline.h"
+#include "analog/analog_audio.h"
 #include "test/self_test.h"
 #include "test/gpio4_scope_test.h"
 #include "test/led_matrix_test.h"
@@ -581,6 +582,15 @@ void app_main(void)
       return;
    }
 
+   // Initialize independent Analog Pulse configuration
+   status = led_cube_renderer_analog_init();
+
+   if (status != ESP_OK)
+   {
+      app_log_error(LOG_TAG, "led_cube_renderer_analog_init", status);
+      return;
+   }
+
    // Initialize LED controller with default startup mode
    status = led_controller_init(LED_MODE_OFF);
    if (status != ESP_OK)
@@ -635,6 +645,15 @@ void app_main(void)
    status = mic_i2s_init();
    app_log_error(LOG_TAG, "mic_i2s_init", status);
    if (status != ESP_OK) return;
+
+   // Initialize ADC hardware for analog audio inputs
+   status = analog_audio_init();
+
+   if (status != ESP_OK)
+   {
+      app_log_error(LOG_TAG, "analog_audio_init", status);
+      return;
+   }
 
    // Mailbox queue for latest DSP-normalized band frame -> LED task
    s_led_audio_queue = xQueueCreate(LED_AUDIO_QUEUE_LEN, sizeof(led_audio_frame_t));

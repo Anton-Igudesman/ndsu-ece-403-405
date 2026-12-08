@@ -5,7 +5,8 @@ idf_component_register(
       "dsp/audio_buffer.c" 
       "dsp/fft_engine.c"
       "dsp/spectrum_map.c" 
-      "dsp/audio_dsp_pipeline.c" 
+      "dsp/audio_dsp_pipeline.c"
+      "analog/analog_audio.c" 
       "led/effects/led_effects.c"
       "led/effects/led_color_fade.c"
       "led/effects/led_effect_transition.c"
@@ -34,6 +35,7 @@ idf_component_register(
       "app"
       "ble"
       "dsp"
+      "analog"
       "led"
       "test"
       "common"
@@ -46,7 +48,8 @@ idf_component_register(
    REQUIRES led_strip
    PRIV_REQUIRES 
       esp_driver_gpio 
-      esp_driver_i2s 
+      esp_driver_i2s
+      esp_adc 
       bt 
       nvs_flash
       esp_http_server

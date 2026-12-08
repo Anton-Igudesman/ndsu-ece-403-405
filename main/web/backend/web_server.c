@@ -170,6 +170,12 @@ static esp_err_t handle_eq_calibrate(
    const cJSON *root
 );
 
+// Save Analog Pulse layer allocations and colors
+static esp_err_t handle_analog_save_config(
+   httpd_req_t *request,
+   const cJSON *root
+);
+
 // -----------------------------------------------------------
 // ---------------- Private Function Definitions -------------
 // -----------------------------------------------------------
@@ -469,6 +475,7 @@ static esp_err_t handle_terminal_get_mode(
       case LED_MODE_FADE:     mode_name = "fade";     break;
       case LED_MODE_BREATHE:  mode_name = "breathe";  break;
       case LED_MODE_AUDIO_EQ: mode_name = "audio_eq"; break;
+      case LED_MODE_ANALOG_PULSE: mode_name = "analog_pulse"; break;
       case LED_MODE_POCKETS:  mode_name = "pockets";  break;
       case LED_MODE_OFF:      mode_name = "off";      break;
       case LED_MODE_COMMAND:  mode_name = "command";  break;
@@ -991,6 +998,37 @@ static esp_err_t handle_fade_deactivate(
    return led_controller_set_mode(LED_MODE_OFF);
 }
 
+// Parse layer allocations and colors for audio effects
+static esp_err_t get_web_audio_config(
+   const cJSON *root,
+   led_cube_eq_config_t *config
+)
+{
+   if (root == NULL || config == NULL) return ESP_ERR_INVALID_ARG;
+
+   uint32_t low_levels;
+   uint32_t mid_levels;
+   uint32_t high_levels;
+
+   // Validate individual layer allocations
+   if (get_web_uint_param(root, "low_levels", LED_CUBE_SIZE, &low_levels) != ESP_OK ||
+      get_web_uint_param(root, "mid_levels", LED_CUBE_SIZE, &mid_levels) != ESP_OK ||
+      get_web_uint_param(root, "high_levels", LED_CUBE_SIZE, &high_levels) != ESP_OK)
+      return ESP_ERR_INVALID_ARG;
+
+   // Validate configured RGB colors
+   if (get_web_rgb_color(root, "low_color", &config->low_color) != ESP_OK ||
+      get_web_rgb_color(root, "mid_color", &config->mid_color) != ESP_OK ||
+      get_web_rgb_color(root, "high_color", &config->high_color) != ESP_OK)
+      return ESP_ERR_INVALID_ARG;
+
+   config->low_levels = (size_t)low_levels;
+   config->mid_levels = (size_t)mid_levels;
+   config->high_levels = (size_t)high_levels;
+
+   return ESP_OK;
+}
+
 // Save Audio EQ zone configuration
 static esp_err_t handle_eq_save_config(
    httpd_req_t *request,
@@ -1004,39 +1042,15 @@ static esp_err_t handle_eq_save_config(
    // Only the current terminal owner may modify Audio EQ configuration
    if (!terminal_session_manager_is_owner(socket_fd))
       return ESP_ERR_INVALID_STATE;
+   
+   // Parse and validate shared audio configuration
+   led_cube_eq_config_t config = {0};
 
-   uint32_t low_levels;
-   uint32_t mid_levels;
-   uint32_t high_levels;
-
-   // Validate LED allocations
-   if (get_web_uint_param(root, "low_levels", LED_CUBE_SIZE, &low_levels) != ESP_OK ||
-      get_web_uint_param(root, "mid_levels", LED_CUBE_SIZE, &mid_levels) != ESP_OK ||
-      get_web_uint_param(root, "high_levels", LED_CUBE_SIZE, &high_levels) != ESP_OK)
-      return ESP_ERR_INVALID_ARG;
-
-   // Validate all three colors
-   led_cube_color_t low_color;
-   led_cube_color_t mid_color;
-   led_cube_color_t high_color;
-
-   if (get_web_rgb_color(root, "low_color", &low_color) != ESP_OK ||
-      get_web_rgb_color(root, "mid_color", &mid_color) != ESP_OK ||
-      get_web_rgb_color(root, "high_color", &high_color) != ESP_OK)
-      return ESP_ERR_INVALID_ARG;
-
-   led_cube_eq_config_t config =
-   {
-      .low_levels = (size_t)low_levels,
-      .mid_levels = (size_t)mid_levels,
-      .high_levels = (size_t)high_levels,
-      .low_color = low_color,
-      .mid_color = mid_color,
-      .high_color = high_color
-   };
+   esp_err_t status = get_web_audio_config(root, &config);
+   if (status != ESP_OK) return status;
 
    // Renderer validates that the three allocations total eight LEDs
-   esp_err_t status = led_cube_renderer_set_eq_config(&config);
+   status = led_cube_renderer_set_eq_config(&config);
    if (status != ESP_OK) return status;
 
    cJSON *response = cJSON_CreateObject();
@@ -1049,6 +1063,79 @@ static esp_err_t handle_eq_save_config(
       socket_fd,
       response
    );
+
+   cJSON_Delete(response);
+
+   return status;
+}
+
+// Save Analog Pulse layer allocations and colors
+static esp_err_t handle_analog_save_config(
+   httpd_req_t *request,
+   const cJSON *root
+)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
+
+   int socket_fd = httpd_req_to_sockfd(request);
+
+   // Only the current terminal owner may modify Analog Pulse
+   if (!terminal_session_manager_is_owner(socket_fd))
+      return ESP_ERR_INVALID_STATE;
+
+   // Parse and validate shared audio configuration
+   led_cube_eq_config_t config = {0};
+
+   esp_err_t status = get_web_audio_config(root, &config);
+   if (status != ESP_OK) return status;
+
+   // Update independent Analog Pulse configuration
+   return led_cube_renderer_set_analog_config(&config);
+}
+
+// Send layer allocations and RGB colors for audio effects
+static esp_err_t send_web_audio_config(
+   int socket_fd,
+   const char *event,
+   const led_cube_eq_config_t *config
+)
+{
+   if (socket_fd < 0 || event == NULL ||
+      config == NULL) return ESP_ERR_INVALID_ARG;
+
+   cJSON *response = cJSON_CreateObject();
+   if (response == NULL) return ESP_ERR_NO_MEM;
+
+   cJSON_AddStringToObject(response, "event", event);
+   cJSON_AddBoolToObject(response, "success", true);
+
+   cJSON_AddNumberToObject(response, "low_levels", config->low_levels);
+   cJSON_AddNumberToObject(response, "mid_levels", config->mid_levels);
+   cJSON_AddNumberToObject(response, "high_levels", config->high_levels);
+
+   cJSON *low_color = cJSON_AddObjectToObject(response, "low_color");
+   cJSON *mid_color = cJSON_AddObjectToObject(response, "mid_color");
+   cJSON *high_color = cJSON_AddObjectToObject(response, "high_color");
+
+   if (low_color == NULL || mid_color == NULL || high_color == NULL)
+   {
+      cJSON_Delete(response);
+      return ESP_ERR_NO_MEM;
+   }
+
+   cJSON_AddNumberToObject(low_color, "r", config->low_color.red);
+   cJSON_AddNumberToObject(low_color, "g", config->low_color.green);
+   cJSON_AddNumberToObject(low_color, "b", config->low_color.blue);
+
+   cJSON_AddNumberToObject(mid_color, "r", config->mid_color.red);
+   cJSON_AddNumberToObject(mid_color, "g", config->mid_color.green);
+   cJSON_AddNumberToObject(mid_color, "b", config->mid_color.blue);
+
+   cJSON_AddNumberToObject(high_color, "r", config->high_color.red);
+   cJSON_AddNumberToObject(high_color, "g", config->high_color.green);
+   cJSON_AddNumberToObject(high_color, "b", config->high_color.blue);
+
+   esp_err_t status = send_websocket_json(socket_fd, response);
 
    cJSON_Delete(response);
 
@@ -1068,46 +1155,31 @@ static esp_err_t handle_eq_get_config(
    esp_err_t status = led_cube_renderer_get_eq_config(&config);
    if (status != ESP_OK) return status;
 
-   cJSON *response = cJSON_CreateObject();
-   if (response == NULL) return ESP_ERR_NO_MEM;
-
-   cJSON_AddStringToObject(response, "event", "eq_config");
-   cJSON_AddBoolToObject(response, "success", true);
-
-   cJSON_AddNumberToObject(response, "low_levels", config.low_levels);
-   cJSON_AddNumberToObject(response, "mid_levels", config.mid_levels);
-   cJSON_AddNumberToObject(response, "high_levels", config.high_levels);
-
-   cJSON *low_color = cJSON_AddObjectToObject(response, "low_color");
-   cJSON *mid_color = cJSON_AddObjectToObject(response, "mid_color");
-   cJSON *high_color = cJSON_AddObjectToObject(response, "high_color");
-
-   if (low_color == NULL || mid_color == NULL || high_color == NULL)
-   {
-      cJSON_Delete(response);
-      return ESP_ERR_NO_MEM;
-   }
-
-   cJSON_AddNumberToObject(low_color, "r", config.low_color.red);
-   cJSON_AddNumberToObject(low_color, "g", config.low_color.green);
-   cJSON_AddNumberToObject(low_color, "b", config.low_color.blue);
-
-   cJSON_AddNumberToObject(mid_color, "r", config.mid_color.red);
-   cJSON_AddNumberToObject(mid_color, "g", config.mid_color.green);
-   cJSON_AddNumberToObject(mid_color, "b", config.mid_color.blue);
-
-   cJSON_AddNumberToObject(high_color, "r", config.high_color.red);
-   cJSON_AddNumberToObject(high_color, "g", config.high_color.green);
-   cJSON_AddNumberToObject(high_color, "b", config.high_color.blue);
-
-   status = send_websocket_json(
+   return send_web_audio_config(
       httpd_req_to_sockfd(request),
-      response
+      "eq_config",
+      &config
    );
+}
 
-   cJSON_Delete(response);
+// Retrieve Analog Pulse layer allocations and colors
+static esp_err_t handle_analog_get_config(
+   httpd_req_t *request,
+   const cJSON *root
+)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
 
-   return status;
+   led_cube_eq_config_t config;
+
+   esp_err_t status = led_cube_renderer_get_analog_config(&config);
+   if (status != ESP_OK) return status;
+
+   return send_web_audio_config(
+      httpd_req_to_sockfd(request),
+      "analog_config",
+      &config
+   );
 }
 
 // Activate Audio EQ through the existing LED controller
@@ -1144,6 +1216,43 @@ static esp_err_t handle_eq_deactivate(
    // Only deactivate when Audio EQ is the active mode
    if (led_controller_is_transitioning() ||
       led_controller_get_mode() != LED_MODE_AUDIO_EQ)
+      return ESP_ERR_INVALID_STATE;
+
+   return led_controller_set_mode(LED_MODE_OFF);
+}
+
+// Activate Analog Pulse through the existing LED controller
+static esp_err_t handle_analog_activate(
+   httpd_req_t *request,
+   const cJSON *root
+)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
+
+   int socket_fd = httpd_req_to_sockfd(request);
+
+   if (!terminal_session_manager_is_owner(socket_fd))
+      return ESP_ERR_INVALID_STATE;
+
+   return led_controller_set_mode(LED_MODE_ANALOG_PULSE);
+}
+
+// Deactivate Analog Pulse through the existing LED controller
+static esp_err_t handle_analog_deactivate(
+   httpd_req_t *request,
+   const cJSON *root
+)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
+
+   int socket_fd = httpd_req_to_sockfd(request);
+
+   if (!terminal_session_manager_is_owner(socket_fd))
+      return ESP_ERR_INVALID_STATE;
+
+   // Only deactivate when Analog Pulse is the active mode
+   if (led_controller_is_transitioning() ||
+      led_controller_get_mode() != LED_MODE_ANALOG_PULSE)
       return ESP_ERR_INVALID_STATE;
 
    return led_controller_set_mode(LED_MODE_OFF);
@@ -1643,6 +1752,10 @@ static const terminal_action_entry_t s_terminal_actions[] =
    {"eq_activate", "eq_activation_result", handle_eq_activate, false, false},
    {"eq_deactivate", "eq_deactivation_result", handle_eq_deactivate, false, false},
    {"eq_calibrate", "eq_calibration_result", handle_eq_calibrate, false, false},
+   {"analog_save_config", "analog_save_result", handle_analog_save_config, false, false},
+   {"analog_get_config", "analog_config", handle_analog_get_config, false, false},
+   {"analog_activate", "analog_activation_result", handle_analog_activate, false, false},
+   {"analog_deactivate", "analog_deactivation_result", handle_analog_deactivate, false, false},
    {"text_activate", "text_activation_result", handle_text_activate, false, false},
    {"text_deactivate", "text_deactivation_result", handle_text_deactivate, false, false},
    {"text_set_message", "text_message_result", handle_text_set_message, false, false},
@@ -2824,6 +2937,7 @@ static esp_err_t terminal_websocket_handler(httpd_req_t *request)
       strcmp(event, "fade_layer_config") == 0 ||
       strcmp(event, "text_config") == 0 ||
       strcmp(event, "eq_config") == 0 ||
+      strcmp(event, "analog_config") == 0 ||
       strcmp(event, "eq_save_result") == 0 ||
       strcmp(event, "fade_save_result") == 0)) return status;
 

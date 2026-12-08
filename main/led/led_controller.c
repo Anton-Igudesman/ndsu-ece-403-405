@@ -5,6 +5,7 @@
 #include "effects/led_effect_transition.h"
 #include "effects/led_effect_text.h"
 #include "text/led_text.h"
+#include "analog_audio.h"
 
 #include <stdbool.h>
 #include <stdatomic.h>
@@ -55,6 +56,7 @@ esp_err_t led_controller_set_mode(led_mode_t mode)
       case LED_MODE_FADE:
       case LED_MODE_BREATHE:
       case LED_MODE_AUDIO_EQ:
+      case LED_MODE_ANALOG_PULSE:
       case LED_MODE_POCKETS:
       case LED_MODE_OFF:
       case LED_MODE_COMMAND:
@@ -179,6 +181,20 @@ esp_err_t led_controller_dispatch_active_mode(const float *bands_norm)
          if (bands_norm == NULL) return ESP_ERR_INVALID_ARG;
          return led_cube_render_eq(bands_norm);
 
+      case LED_MODE_ANALOG_PULSE:
+      {
+         float analog_bands[ANALOG_AUDIO_NUM_BANDS] = {0};
+
+         esp_err_t status = analog_audio_read(
+            analog_bands,
+            ANALOG_AUDIO_NUM_BANDS
+         );
+
+         if (status != ESP_OK) return status;
+
+         return led_cube_render_analog_pulse(analog_bands);
+      }
+      
       case LED_MODE_FADE:
          return led_effects_fade_step();
 

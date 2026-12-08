@@ -21,7 +21,7 @@
 #define LED_TEXT_DISPLAY_WIDTH 28
 
 // 1 = sing 8x8 matrix, 0 = full cube perimeter
-#define LED_TEXT_TEST_MODE 1
+#define LED_TEXT_TEST_MODE 0
 #define LED_TEXT_TEST_WIDTH 8
 
 // Add one blank bolumn between adjacent characters

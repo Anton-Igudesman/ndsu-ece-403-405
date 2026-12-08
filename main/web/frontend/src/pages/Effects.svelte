@@ -1,13 +1,13 @@
 <script>
   import { onMount } from 'svelte';
 
-  /** @typedef {'Blink' | 'Fade' | 'Breathe' | 'Pockets' | 'Text' | 'Audio EQ'} EffectTab */
+  /** @typedef {'Blink' | 'Fade' | 'Breathe' | 'Pockets' | 'Text' | 'Audio EQ' | 'Analog Pulse'} EffectTab */
 
   /** @type {EffectTab} */
   let activeTab = 'Blink';
 
   /** @type {EffectTab[]} */
-  const effects = ['Blink', 'Fade', 'Breathe', 'Pockets', 'Text', 'Audio EQ'];
+  const effects = ['Blink', 'Fade', 'Breathe', 'Pockets', 'Text', 'Audio EQ', 'Analog Pulse'];
 
   // Effects Dashboard WebSocket connection and ownership state
   /** @type {WebSocket | null} */
@@ -117,6 +117,20 @@
   let eqCalibrationPending = false;
   let eqCalibrationStatus = '';
 
+  // Analog Pulse configuration
+  let analogConfigLoaded = false;
+  let analogSavePending = false;
+  let analogModePending = false;
+  let analogStatus = '';
+
+  let analogLowLevels = 3;
+  let analogMidLevels = 3;
+  let analogHighLevels = 2;
+
+  let analogLowColor = '#00ff00';
+  let analogMidColor = '#ffff00';
+  let analogHighColor = '#ff0000';
+
   // Connect to the ESP32's existing terminal WebSocket
   function connectEffectsSocket() {
     // Determine whether this device can take control as an administrator
@@ -176,6 +190,10 @@
       // Retrieve saved Audio EQ configuration
       eqConfigLoaded = false;
       effectsSocket?.send(JSON.stringify({ action: 'eq_get_config' }));
+
+      // Retrieve saved Analog Pulse configuration
+      analogConfigLoaded = false;
+      effectsSocket?.send(JSON.stringify({ action: 'analog_get_config' }));
     };
 
     // Process controller mode and ownership updates
@@ -277,6 +295,21 @@
           effectsSocket?.send(JSON.stringify({ action: 'get_mode' }));
         }
 
+        // Process Analog Pulse activation and deactivation acknowledgments
+        if (message.event === 'analog_activation_result' ||
+            message.event === 'analog_deactivation_result') {
+          analogModePending = false;
+
+          if (message.success !== true) {
+            analogStatus = `Analog Pulse mode change failed: ${message.error ?? 'Unknown error'}`;
+          } else {
+            analogStatus = '';
+          }
+
+          // Refresh the controller's actual operating mode
+          effectsSocket?.send(JSON.stringify({ action: 'get_mode' }));
+        }
+
         // Process Text activation and deactivation acknowledgments
         if (message.event === 'text_activation_result' ||
             message.event === 'text_deactivation_result') {
@@ -331,6 +364,20 @@
           }
         }
         
+        // Process Analog Pulse configuration save result
+        if (message.event === 'analog_save_result') {
+          analogSavePending = false;
+
+          if (message.success !== true) {
+            analogStatus = `Analog Pulse update failed: ${message.error ?? 'Unknown error'}`;
+          } else {
+            analogStatus = 'Analog Pulse settings updated successfully';
+
+            // Read back the configuration confirmed by the ESP32
+            effectsSocket?.send(JSON.stringify({ action: 'analog_get_config' }));
+          }
+        }
+
         // Process digital audio calibration acknowledgment
         if (message.event === 'eq_calibration_result') {
           eqCalibrationPending = false;
@@ -425,6 +472,26 @@
 
               eqConfigLoaded = true;
         }
+
+        // Load Analog Pulse settings returned by the ESP32
+        if (message.event === 'analog_config' &&
+            message.success === true &&
+            Number.isInteger(message.low_levels) &&
+            Number.isInteger(message.mid_levels) &&
+            Number.isInteger(message.high_levels) &&
+            message.low_color &&
+            message.mid_color &&
+            message.high_color) {
+              analogLowLevels = message.low_levels;
+              analogMidLevels = message.mid_levels;
+              analogHighLevels = message.high_levels;
+
+              analogLowColor = rgbToHex(message.low_color);
+              analogMidColor = rgbToHex(message.mid_color);
+              analogHighColor = rgbToHex(message.high_color);
+
+              analogConfigLoaded = true;
+        }
       } catch (error) {
         console.error('Invalid Effects WebSocket message:', error);
       }
@@ -462,6 +529,12 @@
       eqModePending = false;
       eqCalibrationPending = false;
       eqCalibrationStatus = '';
+
+      // Discard pending Analog Pulse operations and require fresh configuration
+      analogConfigLoaded = false;
+      analogSavePending = false;
+      analogModePending = false;
+      analogStatus = '';
     };
   }
 
@@ -685,6 +758,33 @@
     }));
   }
 
+  // Save the Analog Pulse configuration to the ESP32
+  function saveAnalogConfig() {
+    if (!effectsSocket || effectsSocket.readyState !== WebSocket.OPEN)
+      return;
+
+    if (!isEffectsOwner || !analogConfigLoaded || analogSavePending)
+      return;
+
+    if (analogLowLevels + analogMidLevels + analogHighLevels !== 8) {
+      analogStatus = 'Layer allocations must total 8';
+      return;
+    }
+
+    analogSavePending = true;
+    analogStatus = '';
+
+    effectsSocket.send(JSON.stringify({
+      action: 'analog_save_config',
+      low_levels: analogLowLevels,
+      mid_levels: analogMidLevels,
+      high_levels: analogHighLevels,
+      low_color: hexToRgb(analogLowColor),
+      mid_color: hexToRgb(analogMidColor),
+      high_color: hexToRgb(analogHighColor)
+    }));
+  }
+
   // Activate or deactivate Blink based on the ESP32's reported mode
   function toggleBlink() {
     if (!effectsSocket || effectsSocket.readyState !== WebSocket.OPEN)
@@ -842,6 +942,25 @@
 
     eqModePending = true;
     eqStatus = '';
+
+    effectsSocket.send(JSON.stringify({ action }));
+  }
+
+  // Activate or deactivate Analog Pulse through the LED controller
+  function toggleAnalog() {
+    if (!effectsSocket || effectsSocket.readyState !== WebSocket.OPEN)
+      return;
+
+    if (!isEffectsOwner || !analogConfigLoaded ||
+        effectsTransitioning || analogModePending)
+      return;
+
+    const action = activeLedMode === 'analog_pulse'
+      ? 'analog_deactivate'
+      : 'analog_activate';
+
+    analogModePending = true;
+    analogStatus = '';
 
     effectsSocket.send(JSON.stringify({ action }));
   }
@@ -1899,7 +2018,173 @@
       {/if}
 
     </div>
+  
+  {:else if activeTab === 'Analog Pulse'}
 
+    <!-- Configure Analog Pulse frequency zones -->
+    <div class="mt-6">
+
+      <!-- Low frequency zone -->
+      <div>
+        <div class="flex items-center justify-between">
+          <label for="analog-low-levels"
+            class="text-sm font-medium text-slate-300">
+            Low Frequency Zone
+          </label>
+
+          <span class="text-sm text-slate-400">
+            {analogLowLevels} Layers
+          </span>
+        </div>
+
+        <div class="mt-3 flex items-center gap-4">
+          <input
+            id="analog-low-levels"
+            type="range"
+            min="0"
+            max={"8"}
+            step="1"
+            bind:value={analogLowLevels}
+            disabled={!analogConfigLoaded || !isEffectsOwner || analogSavePending}
+            style:accent-color={analogLowColor}
+            class="w-full cursor-pointer"
+          />
+
+          <input
+            type="color"
+            aria-label="Low frequency color"
+            bind:value={analogLowColor}
+            disabled={!analogConfigLoaded || !isEffectsOwner || analogSavePending}
+            class="h-12 w-16 cursor-pointer rounded-lg border border-slate-700 bg-transparent"
+          />
+        </div>
+      </div>
+
+      <!-- Mid frequency zone -->
+      <div class="mt-6">
+        <div class="flex items-center justify-between">
+          <label for="analog-mid-levels"
+            class="text-sm font-medium text-slate-300">
+            Mid Frequency Zone
+          </label>
+
+          <span class="text-sm text-slate-400">
+            {analogMidLevels} Layers
+          </span>
+        </div>
+
+        <div class="mt-3 flex items-center gap-4">
+          <input
+            id="analog-mid-levels"
+            type="range"
+            min="0"
+            max={"8"}
+            step="1"
+            bind:value={analogMidLevels}
+            disabled={!analogConfigLoaded || !isEffectsOwner || analogSavePending}
+            style:accent-color={analogMidColor}
+            class="w-full cursor-pointer"
+          />
+
+          <input
+            type="color"
+            aria-label="Mid frequency color"
+            bind:value={analogMidColor}
+            disabled={!analogConfigLoaded || !isEffectsOwner || analogSavePending}
+            class="h-12 w-16 cursor-pointer rounded-lg border border-slate-700 bg-transparent"
+          />
+        </div>
+      </div>
+
+      <!-- High frequency zone -->
+      <div class="mt-6">
+        <div class="flex items-center justify-between">
+          <label for="analog-high-levels"
+            class="text-sm font-medium text-slate-300">
+            High Frequency Zone
+          </label>
+
+          <span class="text-sm text-slate-400">
+            {analogHighLevels} Layers
+          </span>
+        </div>
+
+        <div class="mt-3 flex items-center gap-4">
+          <input
+            id="analog-high-levels"
+            type="range"
+            min="0"
+            max={"8"}
+            step="1"
+            bind:value={analogHighLevels}
+            disabled={!analogConfigLoaded || !isEffectsOwner || analogSavePending}
+            style:accent-color={analogHighColor}
+            class="w-full cursor-pointer"
+          />
+
+          <input
+            type="color"
+            aria-label="High frequency color"
+            bind:value={analogHighColor}
+            disabled={!analogConfigLoaded || !isEffectsOwner || analogSavePending}
+            class="h-12 w-16 cursor-pointer rounded-lg border border-slate-700 bg-transparent"
+          />
+        </div>
+      </div>
+
+      <!-- Display total physical layer allocation -->
+      <div class="mt-6 rounded-lg bg-slate-800 p-4">
+        <div class="flex items-center justify-between">
+          <span class="text-sm font-medium text-slate-300">
+            Layer Allocation
+          </span>
+
+          <span class={`text-sm font-semibold ${
+            analogLowLevels + analogMidLevels + analogHighLevels === 8
+              ? 'text-green-400'
+              : 'text-red-400'
+          }`}>
+            {analogLowLevels + analogMidLevels + analogHighLevels} / 8
+          </span>
+        </div>
+      </div>
+
+      <!-- Save Analog Pulse configuration -->
+      <button
+        type="button"
+        onclick={saveAnalogConfig}
+        disabled={!effectsConnected || !isEffectsOwner ||
+                  !analogConfigLoaded || analogSavePending ||
+                  analogLowLevels + analogMidLevels + analogHighLevels !== 8}
+        class="mt-6 w-full rounded-lg bg-green-600 px-6 py-3 font-semibold text-white hover:bg-green-500 disabled:opacity-50"
+      >
+        {analogSavePending ? 'Saving...' : 'Save Analog Pulse'}
+      </button>
+
+      <!-- Activate or deactivate Analog Pulse -->
+      <button
+        type="button"
+        onclick={toggleAnalog}
+        disabled={!effectsConnected || !isEffectsOwner ||
+                  !analogConfigLoaded ||
+                  activeLedMode === 'unknown' ||
+                  effectsTransitioning || analogModePending}
+        class="mt-8 w-full rounded-lg bg-blue-600 px-6 py-3 font-semibold text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {activeLedMode === 'analog_pulse'
+          ? 'Deactivate Analog Pulse'
+          : 'Activate Analog Pulse'}
+      </button>
+
+      <!-- Display firmware command result -->
+      {#if analogStatus}
+        <p class="mt-3 text-center text-sm text-slate-300">
+          {analogStatus}
+        </p>
+      {/if}
+
+    </div>
+  
   {/if}
   </div>
   </div>

@@ -8,7 +8,7 @@
 #define LED_CUBE_LAYER_PIXELS 64U
 
 // 1 = Linear test matrix, 0 = serpentine production PCB
-#define LED_MATRIX_LINEAR_MAPPING 1
+#define LED_MATRIX_LINEAR_MAPPING 0
 
 /*
    Logical cube coordinate system:
