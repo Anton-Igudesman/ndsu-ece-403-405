@@ -16,6 +16,7 @@
 #include "led/led_controller.h"
 #include "led/led_cube_renderer.h"
 #include "ble/ble_telemetry.h"
+#include "ble_security_demo.h"
 #include "dsp/audio_buffer.h"
 #include "dsp/fft_engine.h"
 #include "dsp/audio_dsp_pipeline.h"
@@ -216,6 +217,24 @@ static void led_task(void *arg)
             status = led_matrix_test_cycle_effects();
             if (status != ESP_OK) log_effect_status("led_matrix_test_cycle_effects", status);
          #endif
+
+         // Consume successful BLE challenge and activate PWNED mode
+         if (ble_security_demo_take_trigger())
+         {
+            status = led_controller_set_mode(LED_MODE_PWNED);
+
+            if (status != ESP_OK)
+               app_log_error(LOG_TAG, "PWNED mode activation", status);
+         }
+
+         // Cancel active or pending PWNED after admin disable
+         if (ble_security_demo_get_state() != BLE_DEMO_TRIGGERED)
+         {
+            status = led_controller_cancel_pwned();
+
+            if (status != ESP_OK)
+               app_log_error(LOG_TAG, "PWNED mode cancellation", status);
+         }
 
          // Production rendering always uses the LED controller
          status = led_controller_dispatch_active_mode(latest_audio.bands_norm);
@@ -600,6 +619,14 @@ void app_main(void)
          "led_controller_init failed: %s",
          esp_err_to_name(status)
       );
+      return;
+   }
+
+   // Initialize cybersecurity demo state
+   status = ble_security_demo_init();
+   if (status != ESP_OK)
+   {
+      app_log_error(LOG_TAG, "ble_security_demo_init", status);
       return;
    }
 

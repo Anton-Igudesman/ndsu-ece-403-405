@@ -34,6 +34,10 @@
   let controlOwnerIp = $state("None");
   let activeLedMode = $state("Unknown");
 
+  // Live cybersecurity demonstration status
+  let bleDemoState = $state("unknown");
+  let bleDemoErrorMessage = $state("");
+
   /** @type {WebSocket | null} */
   let adminSocket = null;
 
@@ -78,6 +82,19 @@
     );
   }
 
+  // Send cybersecurity demonstration actions to the ESP32
+  /** @param {string} action */
+  function sendBleDemoAction(action) {
+    if (!adminSocket || adminSocket.readyState !== WebSocket.OPEN) {
+      bleDemoErrorMessage = "Administrator connection is unavailable";
+      return;
+    }
+
+    bleDemoErrorMessage = "";
+
+    adminSocket.send(JSON.stringify({ action }));
+  }
+
   /*
    Load the current client list when the dashboard opens.
 
@@ -91,6 +108,11 @@
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
 
     adminSocket = new WebSocket(`${protocol}//${window.location.host}/ws`);
+
+    // Retrieve current cybersecurity demonstration state on connection
+    adminSocket.onopen = () => {
+      sendBleDemoAction("ble_demo_get_status");
+    };
 
     // Connect to the existing LED controller status endpoint
     statusSocket = new WebSocket(`${protocol}//${window.location.host}/ws/terminal`);
@@ -122,6 +144,11 @@
 
     // Refresh controller ownership and LED mode every second
     const statusPoll = window.setInterval(() => {
+      // Refresh cybersecurity demonstration status
+      if (adminSocket?.readyState === WebSocket.OPEN) {
+        sendBleDemoAction("ble_demo_get_status");
+      }
+
       if (statusSocket?.readyState !== WebSocket.OPEN) return;
 
       statusSocket.send(JSON.stringify({ action: 'get_ownership' }));
@@ -134,6 +161,16 @@
 
         if (message.event === "clients_changed") {
           loadClients();
+        }
+
+        // Update cybersecurity demonstration status
+        if (message.event === "ble_demo_status") {
+          if (message.success) {
+            bleDemoState = message.state;
+            bleDemoErrorMessage = "";
+          } else {
+            bleDemoErrorMessage = message.error || "BLE demo action failed";
+          }
         }
 
         if (message.event === "controller_action_result") {
@@ -205,6 +242,57 @@
       </div>
     </div>
   </header>
+
+  <!-- Cybersecurity demonstration controls -->
+  <section class="mx-auto max-w-6xl px-6 pt-8">
+    <div class="rounded-xl border border-slate-800 bg-slate-900 p-6">
+      <h2 class="text-xl font-semibold">Cybersecurity Demonstration</h2>
+
+      <p class="mt-2 text-sm text-slate-400">
+        Challenge Status:
+        <span
+          class:text-green-400={bleDemoState === "armed"}
+          class:text-red-400={bleDemoState === "triggered"}
+          class:text-slate-400={bleDemoState === "disabled"}
+          class="font-semibold uppercase"
+        >
+          {bleDemoState}
+        </span>
+      </p>
+
+      <div class="mt-4 flex flex-wrap gap-3">
+        <button
+          onclick={() => sendBleDemoAction("ble_demo_enable")}
+          disabled={bleDemoState !== "disabled"}
+          class="rounded-lg bg-green-600 px-4 py-2 text-sm font-semibold hover:bg-green-500 disabled:opacity-40"
+        >
+          Enable
+        </button>
+
+        <button
+          onclick={() => sendBleDemoAction("ble_demo_disable")}
+          disabled={bleDemoState === "disabled" || bleDemoState === "unknown"}
+          class="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold hover:bg-red-500 disabled:opacity-40"
+        >
+          Disable
+        </button>
+
+        <button
+          onclick={() => sendBleDemoAction("ble_demo_reset")}
+          disabled={bleDemoState !== "triggered"}
+          class="rounded-lg bg-slate-700 px-4 py-2 text-sm font-semibold hover:bg-slate-600 disabled:opacity-40"
+        >
+          Reset
+        </button>
+      </div>
+
+      {#if bleDemoErrorMessage}
+        <p class="mt-3 text-sm text-red-400">
+          {bleDemoErrorMessage}
+        </p>
+      {/if}
+    </div>
+  </section>
 
   <section class="mx-auto max-w-6xl px-6 py-10">
     <div class="mb-6 flex items-end justify-between">

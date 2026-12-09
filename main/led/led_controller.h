@@ -15,6 +15,9 @@ esp_err_t led_controller_set_mode(
    led_mode_t mode
 );
 
+// Cancel active or pending PWNED animation
+esp_err_t led_controller_cancel_pwned(void);
+
 // Return the currently active LED mode
 led_mode_t led_controller_get_mode(void);
 

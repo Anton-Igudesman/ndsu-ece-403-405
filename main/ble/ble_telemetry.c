@@ -2,6 +2,7 @@
 
 #include "ble_telemetry.h"
 #include "ble_gatt.h"
+#include "ble_security_demo.h"
 
 #include "esp_log.h"
 
@@ -165,6 +166,9 @@ static int ble_gap_event_handler(
             event->disconnect.reason
          );
 
+         // Clear discovery state for the disconnected participant
+         ble_security_demo_on_disconnect(event->disconnect.conn.conn_handle);
+         
          ble_start_advertising();
 
          break;

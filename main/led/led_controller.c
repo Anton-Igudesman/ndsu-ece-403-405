@@ -6,6 +6,7 @@
 #include "effects/led_effect_text.h"
 #include "text/led_text.h"
 #include "analog_audio.h"
+#include "ble_security_demo.h"
 
 #include <stdbool.h>
 #include <stdatomic.h>
@@ -61,6 +62,7 @@ esp_err_t led_controller_set_mode(led_mode_t mode)
       case LED_MODE_OFF:
       case LED_MODE_COMMAND:
       case LED_MODE_TEXT:
+      case LED_MODE_PWNED:
          break;
 
       default:
@@ -88,7 +90,7 @@ esp_err_t led_controller_set_mode(led_mode_t mode)
          if (status != ESP_OK) return status;
       }
 
-      if (mode == LED_MODE_TEXT)
+      if (mode == LED_MODE_TEXT || mode == LED_MODE_PWNED)
       {
          esp_err_t status = led_effect_text_init(true);
          if (status != ESP_OK) return status;
@@ -116,6 +118,29 @@ esp_err_t led_controller_set_mode(led_mode_t mode)
    s_pending_mode = mode;
    s_transitioning = true;
 
+   return ESP_OK;
+}
+
+// Cancel active or pending PWNED animation
+esp_err_t led_controller_cancel_pwned(void)
+{
+   if (!s_initialized) return ESP_ERR_INVALID_STATE;
+
+   // Cancel a pending transition into PWNED
+   if (s_transitioning && s_pending_mode == LED_MODE_PWNED)
+   {
+      s_pending_mode = LED_MODE_OFF;
+      return ESP_OK;
+   }
+
+   // Preserve an existing transition away from PWNED
+   if (s_transitioning) return ESP_OK;
+
+   // Stop an active PWNED animation
+   if (s_active_mode == LED_MODE_PWNED)
+      return led_controller_set_mode(LED_MODE_OFF);
+
+   // Leave unrelated operating modes unchanged
    return ESP_OK;
 }
 
@@ -161,7 +186,8 @@ esp_err_t led_controller_dispatch_active_mode(const float *bands_norm)
       }
 
       // Restart text scrolling after mode transition completes
-      if (s_pending_mode == LED_MODE_TEXT)
+      if (s_pending_mode == LED_MODE_TEXT ||
+         s_pending_mode == LED_MODE_PWNED)
       {
          status = led_effect_text_init(true);
          if (status != ESP_OK) return status;
@@ -224,6 +250,11 @@ esp_err_t led_controller_dispatch_active_mode(const float *bands_norm)
 
       case LED_MODE_TEXT:
          return led_effect_text_step();
+
+      case LED_MODE_PWNED:
+         return led_effect_text_step_with_config(
+            ble_security_demo_get_text_config()
+         );
 
       default:
          return ESP_ERR_INVALID_STATE;

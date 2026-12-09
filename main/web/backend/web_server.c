@@ -7,6 +7,7 @@
 #include "text/led_text.h"
 #include "led_cube_renderer.h"
 #include "audio_dsp_pipeline.h"
+#include "ble_security_demo.h"
 
 #include <stdbool.h>
 #include <string.h>
@@ -480,6 +481,7 @@ static esp_err_t handle_terminal_get_mode(
       case LED_MODE_OFF:      mode_name = "off";      break;
       case LED_MODE_COMMAND:  mode_name = "command";  break;
       case LED_MODE_TEXT:     mode_name = "text";     break;
+      case LED_MODE_PWNED:     mode_name = "pwned";    break;
       default: return ESP_ERR_INVALID_STATE;
    }
 
@@ -2025,19 +2027,6 @@ static esp_err_t notify_terminal_ownership_changed(void)
    return final_status;
 }
 
-// Send an authorization action result to the requesting administrator
-static esp_err_t send_admin_websocket_response(
-   int socket_fd,
-   esp_err_t action_status
-)
-{
-   return send_websocket_response(
-      socket_fd,
-      "controller_action_result",
-      action_status
-   );
-}
-
 /*
    Get the IPv4 address of the device that sent an HTTP request.
 
@@ -2366,12 +2355,73 @@ static bool is_admin_websocket_connected(int socket_fd)
    return socket_info == HTTPD_WS_CLIENT_WEBSOCKET;
 }
 
+// Report current cybersecurity demonstration state
+static esp_err_t send_ble_demo_status(int socket_fd)
+{
+   const char *state_name;
+
+   switch (ble_security_demo_get_state())
+   {
+      case BLE_DEMO_DISABLED:
+         state_name = "disabled";
+         break;
+
+      case BLE_DEMO_ARMED:
+         state_name = "armed";
+         break;
+
+      case BLE_DEMO_TRIGGERED:
+         state_name = "triggered";
+         break;
+
+      default:
+         return ESP_ERR_INVALID_STATE;
+   }
+
+   cJSON *response = cJSON_CreateObject();
+   if (response == NULL) return ESP_ERR_NO_MEM;
+
+   cJSON_AddStringToObject(response, "event", "ble_demo_status");
+   cJSON_AddBoolToObject(response, "success", true);
+   cJSON_AddStringToObject(response, "state", state_name);
+
+   esp_err_t status = send_websocket_json(socket_fd, response);
+
+   cJSON_Delete(response);
+
+   return status;
+}
+
+// Process administrator cybersecurity demonstration actions
+static esp_err_t process_admin_ble_demo_action(
+   const char *action
+)
+{
+   if (action == NULL) return ESP_ERR_INVALID_ARG;
+
+   if (strcmp(action, "ble_demo_enable") == 0)
+      return ble_security_demo_set_enabled(true);
+
+   if (strcmp(action, "ble_demo_disable") == 0)
+      return ble_security_demo_set_enabled(false);
+
+   if (strcmp(action, "ble_demo_reset") == 0)
+      return ble_security_demo_reset();
+
+   if (strcmp(action, "ble_demo_get_status") == 0)
+      return ESP_OK;
+
+   return ESP_ERR_NOT_SUPPORTED;
+}
+
 // Process an incoming administrator WebSocket text message
 static esp_err_t process_admin_websocket_message(
    int socket_fd,
-   const char *message
+   const char *message,
+   const char **event
 )
 {
+   *event = "controller_action_result";
    if (message == NULL) return ESP_ERR_INVALID_ARG;
 
    // Reject messages from sockets without current administrator authorization
@@ -2382,6 +2432,29 @@ static esp_err_t process_admin_websocket_message(
    cJSON *root = cJSON_Parse(message);
 
    if (root == NULL) return ESP_ERR_INVALID_ARG;
+
+   // Retrieve and validate the requested administrator action
+   const cJSON *action = cJSON_GetObjectItemCaseSensitive(root, "action");
+
+   if (!cJSON_IsString(action))
+   {
+      cJSON_Delete(root);
+      return ESP_ERR_INVALID_ARG;
+   }
+
+   // Route cybersecurity demonstration actions separately
+   if (strncmp(action->valuestring, "ble_demo_", 9U) == 0)
+   {
+      *event = "ble_demo_status";
+      esp_err_t status = process_admin_ble_demo_action(
+         action->valuestring
+      );
+
+      cJSON_Delete(root);
+
+      if (status != ESP_OK) return status;
+      return send_ble_demo_status(socket_fd);
+   }
 
    esp_err_t status = process_admin_controller_action(root);
 
@@ -3058,10 +3131,12 @@ static esp_err_t websocket_handler(httpd_req_t *request)
    );
    
    if (receive_status != ESP_OK) return receive_status;
+   const char *event = "controller_action_result";
 
    esp_err_t process_status = process_admin_websocket_message(
       socket_fd,
-      message
+      message,
+      &event
    );
 
    if (process_status != ESP_OK)
@@ -3073,9 +3148,15 @@ static esp_err_t websocket_handler(httpd_req_t *request)
       );
    }
 
-   // Send the action result to admin who submitted
-   esp_err_t response_status = send_admin_websocket_response(
+   // Successful BLE demo actions already send their status response
+   if (process_status == ESP_OK &&
+      strcmp(event, "ble_demo_status") == 0)
+      return ESP_OK;
+
+   // Send the appropriate administrator action result
+   esp_err_t response_status = send_websocket_response(
       socket_fd,
+      event,
       process_status
    );
 

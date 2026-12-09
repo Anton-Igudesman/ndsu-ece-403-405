@@ -332,37 +332,50 @@ static esp_err_t led_text_draw_message(const led_text_config_t *config)
    return ESP_OK;
 }
 
-// Advance scrolling text and display the current frame
+// Advance scrolling text using the normal user configuration
 esp_err_t led_effect_text_step(void)
 {
    led_text_config_t config;
+
    esp_err_t status = led_text_get_config(&config);
    if (status != ESP_OK) return status;
+
+   return led_effect_text_step_with_config(&config);
+}
+
+// Advance scrolling text using an independently supplied configuration
+esp_err_t led_effect_text_step_with_config(
+   const led_text_config_t *config
+)
+{
+   if (config == NULL) return ESP_ERR_INVALID_ARG;
+
+   esp_err_t status = ESP_OK;
 
    int64_t now = esp_timer_get_time();
    bool redraw = false;
 
-   // Rest animation state when selected style changes
-   if (config.style != s_last_style)
+   // Reset animation state when selected style changes
+   if (config->style != s_last_style)
    {
       status = led_effect_text_init(true);
       if (status != ESP_OK) return status;
 
-      s_last_style = config.style;
+      s_last_style = config->style;
       now = esp_timer_get_time();
       redraw = true;
    }
 
-   const int32_t display_width = led_text_get_display_width(config.style);
+   const int32_t display_width = led_text_get_display_width(config->style);
 
-   // Calculate copmlete message width include character spacing
-   int32_t message_width = (int32_t)strlen(config.message)
+   // Calculate complete message width including character spacing
+   int32_t message_width = (int32_t)strlen(config->message)
       * LED_TEXT_CHARACTER_ADVANCE - LED_TEXT_CHARACTER_SPACING;
 
    int32_t max_scroll = message_width + display_width;
 
    // Advance horizontal scroll independently of other animations
-   if (now - s_last_scroll_time_us >= (int64_t)config.scroll_interval_ms * 1000)
+   if (now - s_last_scroll_time_us >= (int64_t)config->scroll_interval_ms * 1000)
    {
       s_last_scroll_time_us = now;
 
@@ -371,11 +384,11 @@ esp_err_t led_effect_text_step(void)
 
       redraw = true;
    }
-   
+
    // Advance vertical weaving
-   if (config.style == LED_TEXT_STYLE_WEAVE)
+   if (config->style == LED_TEXT_STYLE_WEAVE)
    {
-      if (now - s_last_weave_time_us >= (int64_t)config.weave.interval_ms * 1000)
+      if (now - s_last_weave_time_us >= (int64_t)config->weave.interval_ms * 1000)
       {
          s_last_weave_time_us = now;
          s_weave_phase++;
@@ -384,9 +397,9 @@ esp_err_t led_effect_text_step(void)
    }
 
    // Update moving face depth independently of horizontal scrolling
-   if (config.style == LED_TEXT_STYLE_MOVING_FACE)
+   if (config->style == LED_TEXT_STYLE_MOVING_FACE)
    {
-      if (led_text_update_depth(&config.depth, now)) redraw = true;
+      if (led_text_update_depth(&config->depth, now)) redraw = true;
    }
 
    // Don't render when no animation position has changed
@@ -396,7 +409,7 @@ esp_err_t led_effect_text_step(void)
    status = led_cube_clear();
    if (status != ESP_OK) return status;
 
-   status = led_text_draw_message(&config);
+   status = led_text_draw_message(config);
    if (status != ESP_OK) return status;
 
    return led_cube_show();

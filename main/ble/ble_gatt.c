@@ -1,4 +1,7 @@
 #include "ble_gatt.h"
+#include "ble_security_demo.h"
+
+#include <string.h>
 
 #include "esp_log.h"
 #include "host/ble_hs.h"
@@ -57,24 +60,33 @@ static int ble_gatt_read_demo_data(
    void *arg
 )
 {
-   (void)conn_handle; // Identify connected BLE client
    (void)attr_handle; // Identify accessed GATT attribute
    (void)arg; // Required application-defined callback argument
 
    // Verify the client is performing a characteristic read
    if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR) return BLE_ATT_ERR_UNLIKELY;
 
-   // Temporary payload for inital GATT testing
-   const char *data = "demo";
+   // Retrieve encoded demo data
+   char data[64] = {0};
+
+   esp_err_t status = ble_security_demo_get_data(
+      data,
+      sizeof(data)
+   );
+   if (status != ESP_OK) return BLE_ATT_ERR_UNLIKELY;
 
    // Append the characteristic value to the BLE response
-   int status = os_mbuf_append(
+   int result = os_mbuf_append(
       ctxt->om,
       data,
       strlen(data)
    );
 
-   if (status != 0) return BLE_ATT_ERR_INSUFFICIENT_RES;
+   if (result != 0) return BLE_ATT_ERR_INSUFFICIENT_RES;
+
+   // Record successful credential discovery
+   ble_security_demo_mark_read(conn_handle);
+   
    return 0;
 }
 
@@ -86,7 +98,6 @@ static int ble_gatt_write_demo_keyword(
    void *arg
 )
 {
-   (void)conn_handle;
    (void)attr_handle;
    (void)arg;
 
@@ -102,14 +113,25 @@ static int ble_gatt_write_demo_keyword(
    if (length == 0 || length >= sizeof(submission)) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
 
    // Copy the submitted data from NimBLE buffer into submission variable
-   int status = os_mbuf_copydata(
+   int result = os_mbuf_copydata(
       ctxt->om,
       0,
       length,
       submission
    );
 
-   if (status != 0) return BLE_ATT_ERR_UNLIKELY;
+   if (result != 0) return BLE_ATT_ERR_UNLIKELY;
+
+   // Validate submission and queue PWNED activation
+   esp_err_t status = ble_security_demo_submit(
+      conn_handle,
+      submission,
+      length
+   );
+
+   if (status == ESP_ERR_INVALID_STATE) return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
+   if (status == ESP_ERR_INVALID_ARG) return BLE_ATT_ERR_VALUE_NOT_ALLOWED;
+   if (status != ESP_OK) return BLE_ATT_ERR_UNLIKELY;
 
    return 0;
 }
