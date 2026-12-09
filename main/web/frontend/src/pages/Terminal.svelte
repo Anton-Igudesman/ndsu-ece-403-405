@@ -532,6 +532,17 @@
         "  cube.fill(r, g, b)",
         "  cube.set_pixel(x, y, z, r, g, b)",
         "  cube.show()",
+        "",
+        "Cube coordinate system:",
+        "  X: Front to back (toward DIN)",
+        "  Y: Left to right (viewed from front)",
+        "  Z: Bottom to top",
+        "",
+        "  Coordinates: 0-7",
+        "  RGB values: 0-255",
+        "  Origin (0, 0, 0): Bottom-front-left",
+        "  Front face: X = 0 (opposite DIN)",
+        "  Back face:  X = 7 (DIN side)",
       ].join("\n"),
     );
   }

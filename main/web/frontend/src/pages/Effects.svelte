@@ -1683,6 +1683,12 @@
             Moving Face
           </legend>
 
+          <!-- Explain moving-face depth orientation -->
+          <p class="text-xs text-slate-400">
+            Depth 0 is the front face (opposite DIN).
+            Depth 7 is the back face (DIN side).
+          </p>
+
           <!-- Select fixed or bouncing depth -->
           <label for="text-depth-mode" class="block text-sm text-slate-300">
             Depth Mode
