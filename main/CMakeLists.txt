@@ -2,6 +2,8 @@ idf_component_register(
    SRCS 
       "app/rtos_ble_led.c" 
       "ble/ble_telemetry.c"
+      "ble/ble_gatt.c"
+      "ble/ble_security_demo.c"
       "dsp/audio_buffer.c" 
       "dsp/fft_engine.c"
       "dsp/spectrum_map.c" 

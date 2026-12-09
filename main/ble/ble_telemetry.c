@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include "ble_telemetry.h"
+#include "ble_gatt.h"
 
 #include "esp_log.h"
 
@@ -117,6 +118,65 @@ static esp_err_t ble_set_scan_response_from_snapshot(void)
    return ESP_OK;
 }
 
+// Handle BLE connection Lifecycle events
+static int ble_gap_event_handler(
+   struct ble_gap_event *event,
+   void *arg
+)
+{
+   (void)arg;
+
+   switch(event->type)
+   {
+      case BLE_GAP_EVENT_CONNECT:
+      {
+         // Advertising broadcasts device presence and allows nearby clients
+         // to initiate a BLE connection. Connectable advertising stops
+         // automatically when a connection is established.
+         // Do not restart advertising while connected so that only one
+         // participant can access the cybersecurity demo at a time.
+         if (event->connect.status == 0)
+         {
+            ESP_LOGI(
+               LOG_TAG,
+               "BLE client connected: handle=%u",
+               (unsigned)event->connect.conn_handle
+            );
+         }
+         else
+         {
+            ESP_LOGW(
+               LOG_TAG,
+               "BLE connection failed: status=%d",
+               event->connect.status
+            );
+
+            ble_start_advertising();
+         }
+
+         break;
+      }
+
+      case BLE_GAP_EVENT_DISCONNECT:
+      {
+         ESP_LOGI(
+            LOG_TAG,
+            "BLE client disconnected: reason=%d",
+            event->disconnect.reason
+         );
+
+         ble_start_advertising();
+
+         break;
+      }
+
+      default:
+         break;
+   }
+
+   return 0;
+}
+
 // Host-side GAP config converted into on-air advertising behavior
 static void ble_start_advertising(void)
 {
@@ -151,18 +211,19 @@ static void ble_start_advertising(void)
       return;
    }
 
-   // Non-connectable general advertising (simple beacon mode)
-   adv_params.conn_mode = BLE_GAP_CONN_MODE_NON;
+   // Allow nearby BLE devices to discover and initiate connections
+   adv_params.conn_mode = BLE_GAP_CONN_MODE_UND;
    adv_params.disc_mode = BLE_GAP_DISC_MODE_GEN;
 
-   // Start radio advertising
+   // Start advertising and register connection lifecycle callback
    status_code = ble_gap_adv_start(
       s_own_addr_type, 
-      NULL,                // Peer - undirected advertising
+      NULL,                // Accept connections from any peer
       BLE_HS_FOREVER, 
       &adv_params,         // Behavior flags
-      NULL,                // No per-event handlers in minimal mode
-      NULL);
+      ble_gap_event_handler,
+      NULL
+   );
 
    if (status_code != 0)
    {
@@ -226,6 +287,10 @@ esp_err_t ble_telemetry_init(void)
 
    // Initialize GAP service
    ble_svc_gap_init();
+
+   // Initialize standard GATT and custom demonstration services
+   status = ble_gatt_init();
+   if (status != ESP_OK) return status;
 
    // Set GAP device name 
    int status_code = ble_svc_gap_device_name_set("rtos_ble_led");
