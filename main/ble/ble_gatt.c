@@ -1,5 +1,6 @@
 #include "ble_gatt.h"
 #include "ble_security_demo.h"
+#include "ble_analog_telemetry.h"
 
 #include <string.h>
 
@@ -86,7 +87,7 @@ static int ble_gatt_read_demo_data(
 
    // Record successful credential discovery
    ble_security_demo_mark_read(conn_handle);
-   
+
    return 0;
 }
 
@@ -180,6 +181,10 @@ esp_err_t ble_gatt_init(void)
       ESP_LOGE(LOG_TAG, "ble_gatts_add_svcs failed: %d", status);
       return ESP_FAIL;
    }
+
+   // Register analog telemetry service
+   esp_err_t result = ble_analog_telemetry_init();
+   if (result != ESP_OK) return result;
 
    ESP_LOGI(LOG_TAG, "Gatt service initialized");
 

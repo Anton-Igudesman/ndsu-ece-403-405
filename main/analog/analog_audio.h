@@ -22,3 +22,9 @@ esp_err_t analog_audio_read(
    float *bands_norm_out,
    size_t num_bands
 );
+
+// Read calibrated analog input voltages in millivolts
+esp_err_t analog_audio_read_voltage(
+   int *voltages_mv_out,
+   size_t num_bands
+);

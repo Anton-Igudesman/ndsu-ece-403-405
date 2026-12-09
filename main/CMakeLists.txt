@@ -4,6 +4,7 @@ idf_component_register(
       "ble/ble_telemetry.c"
       "ble/ble_gatt.c"
       "ble/ble_security_demo.c"
+      "ble/ble_analog_telemetry.c"
       "dsp/audio_buffer.c" 
       "dsp/fft_engine.c"
       "dsp/spectrum_map.c" 
