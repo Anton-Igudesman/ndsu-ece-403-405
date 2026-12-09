@@ -13,18 +13,20 @@
 /*
    Logical cube coordinate system:
 
-      X = left -> right
-      Y = front -> back
-      Z = bottom -> top
+      X = right -> left
+      Y = bottom -> top (PCB top view)
+      Z = bottom -> top (stacked PCB layers)
+
+   PCB top view:
+      - Origin (0, 0) is at the bottom-right corner
+      - Front face (opposite DIN): X = 0
+      - Back face (DIN side): X = 7
 
    Each Z coordinate selects one physical 8x8 PCB layer.
 
-   Within that PCB, X and Y select a logical LED position.
-   The physical WS2812 chain is wired in a serpentine pattern,
-   so the mapper converts (x, y) into the correct pixel index.
-
-   This keeps physical LED ordering separate from effects,
-   DSP visualization, and future Python control.
+   The mapper converts logical coordinates into physical
+   serpentine LED indices, keeping physical wiring separate
+   from effects, DSP visualization, and external control.
 */
 
 esp_err_t led_cube_map_voxel(

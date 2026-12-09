@@ -19,27 +19,35 @@ esp_err_t led_cube_map_voxel(
    // Each Z coordinate directly selects one physical PCB layer
    *layer_out = z;
 
-   /* Convert logical X/Y position to physical serpentine LED index
+      /* Logical coordinate system:
+         - Origin (0, 0) is at the bottom-right corner
+         - X increases from right to left
+         - Y increases from bottom to top
 
-      PCB orientation:
-         - LED 1 is at (0, 0) in top left corner
-         - X increases from left -> right in first row
-         - Y increases from top -> bottom
-
-      PCB data chain snakes along X:
-         - Even Y rows: x = 0 -> x = 7
-         - Odd y positions: x = 7 -> x = 0
-
-      Logical coordinates are unchanged by physical direction of the data chain
+      Physical PCB data chain:
+         - D1 is at the top-left corner
+         - Even physical rows progress left to right
+         - Odd physical rows progress right to left
    */
-   
+
+   // Convert logical coordinates to physical PCB coordinates
+   size_t physical_x = LED_CUBE_SIZE - 1U - x;
+   size_t physical_y = LED_CUBE_SIZE - 1U - y;
+
    #if LED_MATRIX_LINEAR_MAPPING
-      // Test matrix; every row progresses L -> R
-      *pixel_index_out = (y * LED_CUBE_SIZE) + x;
+      // Test matrix; every physical row progresses L -> R
+      *pixel_index_out = (physical_y * LED_CUBE_SIZE) + physical_x;
    #else
       // Production PCB; alternating serpentine rows
-      if ((y % 2U) == 0U) *pixel_index_out = (y * LED_CUBE_SIZE) + x;
-      else *pixel_index_out = (y * LED_CUBE_SIZE) + (LED_CUBE_SIZE - 1U - x);
+      if ((physical_y % 2U) == 0U)
+      {
+         *pixel_index_out = (physical_y * LED_CUBE_SIZE) + physical_x;
+      }
+      else
+      {
+         *pixel_index_out = (physical_y * LED_CUBE_SIZE) +
+            (LED_CUBE_SIZE - 1U - physical_x);
+      }
    #endif
 
    return ESP_OK;
