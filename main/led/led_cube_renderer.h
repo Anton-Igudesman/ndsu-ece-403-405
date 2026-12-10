@@ -10,11 +10,11 @@
    Render an 8-band audio spectrum into the 8x8x8 LED cube.
 
    EQ mapping:
-      X = depth
-      Y = frequency band (0 = low, 7 = high)
+      X = frequency band (0 = low on the left, 7 = high on the right)
+      Y = front-to-back depth
       Z = amplitude / height
 
-   Each active Y/Z position is repeated across the full X depth.
+   Each active X/Z position is repeated across the full Y depth.
 
    Default EQ colors are assigned by Z height:
       lower levels  = green
@@ -56,8 +56,8 @@ size_t eq_band_to_height(float normalized_band_level);
 /*
    Render normalized 8-band spectrum data into the cube.
 
-   X = full cube depth
-   Y = frequency band
+   X = frequency band, low to high from left to right
+   Y = full cube depth
    Z = amplitude / height
 */
 esp_err_t led_cube_render_eq(

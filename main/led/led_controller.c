@@ -4,6 +4,8 @@
 #include "effects/led_effect_pockets.h"
 #include "effects/led_effect_transition.h"
 #include "effects/led_effect_text.h"
+#include "effects/led_effect_rubik.h"
+#include "effects/led_effect_draw.h"
 #include "text/led_text.h"
 #include "analog_audio.h"
 #include "ble_security_demo.h"
@@ -32,6 +34,12 @@ esp_err_t led_controller_init(led_mode_t initial_mode)
    if (status != ESP_OK) return status;
    
    status = led_effects_fade_init();
+   if (status != ESP_OK) return status;
+
+   status = led_effect_rubik_init();
+   if (status != ESP_OK) return status;
+
+   status = led_effect_draw_init();
    if (status != ESP_OK) return status;
 
    // Load default message, colors, and scrolling interval
@@ -63,6 +71,8 @@ esp_err_t led_controller_set_mode(led_mode_t mode)
       case LED_MODE_COMMAND:
       case LED_MODE_TEXT:
       case LED_MODE_PWNED:
+      case LED_MODE_RUBIK:
+      case LED_MODE_DRAW:
          break;
 
       default:
@@ -87,6 +97,18 @@ esp_err_t led_controller_set_mode(led_mode_t mode)
       if (mode == LED_MODE_POCKETS)
       {
          esp_err_t status = led_effect_pockets_init();
+         if (status != ESP_OK) return status;
+      }
+
+      if (mode == LED_MODE_RUBIK)
+      {
+         esp_err_t status = led_effect_rubik_start();
+         if (status != ESP_OK) return status;
+      }
+
+      if (mode == LED_MODE_DRAW)
+      {
+         esp_err_t status = led_effect_draw_start();
          if (status != ESP_OK) return status;
       }
 
@@ -185,6 +207,18 @@ esp_err_t led_controller_dispatch_active_mode(const float *bands_norm)
          if (status != ESP_OK) return status;
       }
 
+      if (s_pending_mode == LED_MODE_RUBIK)
+      {
+         status = led_effect_rubik_start();
+         if (status != ESP_OK) return status;
+      }
+
+      if (s_pending_mode == LED_MODE_DRAW)
+      {
+         status = led_effect_draw_start();
+         if (status != ESP_OK) return status;
+      }
+
       // Restart text scrolling after mode transition completes
       if (s_pending_mode == LED_MODE_TEXT ||
          s_pending_mode == LED_MODE_PWNED)
@@ -236,6 +270,12 @@ esp_err_t led_controller_dispatch_active_mode(const float *bands_norm)
 
       case LED_MODE_BLINK:
          return led_effects_blink_step();
+
+      case LED_MODE_RUBIK:
+         return led_effect_rubik_step();
+
+      case LED_MODE_DRAW:
+         return led_effect_draw_step();
 
       case LED_MODE_OFF:
          return led_effects_set_solid_color(

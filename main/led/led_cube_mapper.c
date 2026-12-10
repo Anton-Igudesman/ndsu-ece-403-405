@@ -19,20 +19,9 @@ esp_err_t led_cube_map_voxel(
    // Each Z coordinate directly selects one physical PCB layer
    *layer_out = z;
 
-      /* Logical coordinate system:
-         - Origin (0, 0) is at the bottom-right corner
-         - X increases from right to left
-         - Y increases from bottom to top
-
-      Physical PCB data chain:
-         - D1 is at the top-left corner
-         - Even physical rows progress left to right
-         - Odd physical rows progress right to left
-   */
-
-   // Convert logical coordinates to physical PCB coordinates
-   size_t physical_x = LED_CUBE_SIZE - 1U - x;
-   size_t physical_y = LED_CUBE_SIZE - 1U - y;
+   // Front is the physical column containing LEDs 8, 9, 24, 25, 40, 41, 56, 57.
+   size_t physical_x = LED_CUBE_SIZE - 1U - y;
+   size_t physical_y = LED_CUBE_SIZE - 1U - x;
 
    #if LED_MATRIX_LINEAR_MAPPING
       // Test matrix; every physical row progresses L -> R

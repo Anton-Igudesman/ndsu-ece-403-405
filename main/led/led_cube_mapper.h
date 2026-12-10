@@ -13,14 +13,13 @@
 /*
    Logical cube coordinate system:
 
-      X = right -> left
-      Y = bottom -> top (PCB top view)
+      X = left -> right (viewed from the front)
+      Y = front -> back
       Z = bottom -> top (stacked PCB layers)
 
-   PCB top view:
-      - Origin (0, 0) is at the bottom-right corner
-      - Front face (opposite DIN): X = 0
-      - Back face (DIN side): X = 7
+   The front face is Y = 0 and the back face is Y = 7.
+   The front physical column contains LEDs 8, 9, 24, 25, 40, 41,
+   56, and 57, numbered from 1.
 
    Each Z coordinate selects one physical 8x8 PCB layer.
 

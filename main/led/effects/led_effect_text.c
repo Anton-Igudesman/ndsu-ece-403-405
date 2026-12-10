@@ -181,42 +181,39 @@ static esp_err_t led_text_map_pixel(
    *y = (size_t)row;
    *z = 0;
 #else
-   // Moving face: Y/Z plane at the current X depth
+   // Moving face: X/Z plane at the current Y depth
    if (style == LED_TEXT_STYLE_MOVING_FACE)
    {
-      *x = (size_t)s_current_depth;
-      *y = LED_CUBE_SIZE - 1U - column;
+      *x = column;
+      *y = (size_t)s_current_depth;
       *z = LED_CUBE_SIZE - 1U - (size_t)row;
 
       return ESP_OK;
    }
 
-   // Left face: columns 0-7
-   // X increases from 0 -> 7; Y stays at 0
+   // Traverse each face left to right as seen from outside the cube.
+   // Front face: columns 0-7
    if (column < 8)
    {
       *x = column;
       *y = 0;
    }
 
-   // Back face (DIN side): columns 8-14
-   // X stays at 7; Y increases from 1 -> 7
+   // Right face: columns 8-14
    else if (column < 15)
    {
       *x = 7;
       *y = column - 7;
    }
 
-   // Right face: columns 15-21
-   // X decreases from 6 -> 0; Y stays at 7
+   // Back face: columns 15-21
    else if (column < 22)
    {
       *x = 21 - column;
       *y = 7;
    }
 
-   // Front face (opposite DIN): columns 22-27
-   // X stays at 0; Y decreases from 6 -> 1
+   // Left face: columns 22-27
    else
    {
       *x = 0;

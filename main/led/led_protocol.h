@@ -16,7 +16,9 @@ typedef enum
    LED_MODE_COMMAND,
    LED_MODE_TEXT,
    LED_MODE_ANALOG_PULSE,
-   LED_MODE_PWNED
+   LED_MODE_PWNED,
+   LED_MODE_RUBIK,
+   LED_MODE_DRAW
 } led_mode_t;
 
 // Definition for mode a blink commands

@@ -1,13 +1,21 @@
 <script>
   import { onMount } from 'svelte';
+  import Draw from '../components/Draw.svelte';
 
-  /** @typedef {'Blink' | 'Fade' | 'Pockets' | 'Text' | 'Audio EQ' | 'Analog Pulse'} EffectTab */
+  /** @typedef {'Blink' | 'Fade' | 'Pockets' | 'Text' | 'Audio EQ' | 'Analog Pulse' | "Rubik's Cube" | 'Draw'} EffectTab */
 
   /** @type {EffectTab} */
   let activeTab = 'Blink';
 
   /** @type {EffectTab[]} */
-  const effects = ['Blink', 'Fade', 'Pockets', 'Text', 'Audio EQ', 'Analog Pulse'];
+  const effects = ['Blink', 'Fade', 'Pockets', 'Text', 'Audio EQ', 'Analog Pulse', "Rubik's Cube", 'Draw'];
+
+  let rubikSize = 3;
+  let rubikLoaded = false;
+  let rubikPending = false;
+  let rubikStatus = '';
+  let pocketsPending = false;
+  let pocketsStatus = '';
 
   // Effects Dashboard WebSocket connection and ownership state
   /** @type {WebSocket | null} */
@@ -123,9 +131,9 @@
   let analogModePending = false;
   let analogStatus = '';
 
-  let analogLowLevels = 3;
-  let analogMidLevels = 3;
-  let analogHighLevels = 2;
+  let analogLowLevels = 4;
+  let analogMidLevels = 0;
+  let analogHighLevels = 4;
 
   let analogLowColor = '#00ff00';
   let analogMidColor = '#ffff00';
@@ -166,6 +174,7 @@
       // Retrieve current controller mode and ownership status
       effectsSocket?.send(JSON.stringify({ action: 'get_mode' }));
       effectsSocket?.send(JSON.stringify({ action: 'get_ownership' }));
+      effectsSocket?.send(JSON.stringify({ action: 'rubik_get' }));
 
       // Retrieve the saved configuration for all eight physical layers
       for (const layer of blinkLayers) {
@@ -226,6 +235,28 @@
           activeLedMode = message.mode;
           effectsTransitioning = message.transitioning === true;
           if (!effectsTransitioning) blinkModePending = false;
+        }
+
+        if (message.event === 'rubik_config') {
+          if (message.success === true) {
+            rubikSize = message.size;
+            rubikLoaded = true;
+          } else rubikStatus = `Unable to load cube: ${message.error ?? 'Unknown error'}`;
+        }
+
+        if (message.event === 'rubik_result') {
+          rubikPending = false;
+          rubikStatus = message.success === true ? '' : `Cube command failed: ${message.error ?? 'Unknown error'}`;
+          effectsSocket?.send(JSON.stringify({ action: 'rubik_get' }));
+          effectsSocket?.send(JSON.stringify({ action: 'get_mode' }));
+        }
+
+        if (message.event === 'pockets_result') {
+          pocketsPending = false;
+          pocketsStatus = message.success === true
+            ? ''
+            : `Pockets mode change failed: ${message.error ?? 'Unknown error'}`;
+          effectsSocket?.send(JSON.stringify({ action: 'get_mode' }));
         }
 
         // Process Blink activation and deactivation acknowledgments
@@ -503,6 +534,10 @@
       effectsOwnerPresent = false;
       effectsControlPending = false;
       effectsTransitioning = false;
+      rubikLoaded = false;
+      rubikPending = false;
+      pocketsPending = false;
+      pocketsStatus = '';
       activeLedMode = 'unknown';
 
       // Discard pending operations and stale firmware configuration state
@@ -815,6 +850,26 @@
       : 'fade_activate';
 
     effectsSocket.send(JSON.stringify({ action }));
+  }
+
+  function togglePockets() {
+    if (!effectsSocket || effectsSocket.readyState !== WebSocket.OPEN ||
+        !isEffectsOwner || effectsTransitioning || pocketsPending ||
+        activeLedMode === 'unknown') return;
+    pocketsPending = true;
+    pocketsStatus = '';
+    effectsSocket.send(JSON.stringify({
+      action: activeLedMode === 'pockets' ? 'pockets_deactivate' : 'pockets_activate'
+    }));
+  }
+
+  /** @param {string} action @param {Record<string, number>} [params] */
+  function sendRubik(action, params = {}) {
+    if (!effectsSocket || effectsSocket.readyState !== WebSocket.OPEN ||
+        !isEffectsOwner || rubikPending || effectsTransitioning) return;
+    rubikPending = true;
+    rubikStatus = '';
+    effectsSocket.send(JSON.stringify({ action, ...params }));
   }
 
   /**
@@ -1394,6 +1449,76 @@
       {activeLedMode === 'fade' ? 'Deactivate Fade' : 'Activate Fade'}
     </button>
 
+  {:else if activeTab === 'Draw'}
+    <Draw socket={effectsSocket} connected={effectsConnected} owner={isEffectsOwner}
+      mode={activeLedMode} transitioning={effectsTransitioning} />
+
+  {:else if activeTab === 'Pockets'}
+    <p class="mt-4 text-sm text-slate-400">
+      A moving pocket and its background fade through random colors.
+    </p>
+    <button type="button" onclick={togglePockets}
+      disabled={!effectsConnected || !isEffectsOwner || effectsTransitioning ||
+        pocketsPending || activeLedMode === 'unknown'}
+      class="mt-6 w-full rounded-lg bg-blue-600 px-4 py-3 font-semibold text-white disabled:opacity-50">
+      {activeLedMode === 'pockets' ? 'Deactivate Pockets' : 'Activate Pockets'}
+    </button>
+    {#if pocketsStatus}<p role="status" class="mt-3 text-sm text-red-400">{pocketsStatus}</p>{/if}
+
+  {:else if activeTab === "Rubik's Cube"}
+    <button type="button"
+      onclick={() => sendRubik(activeLedMode === 'rubik' ? 'rubik_deactivate' : 'rubik_activate')}
+      disabled={!effectsConnected || !isEffectsOwner || !rubikLoaded || rubikPending ||
+        effectsTransitioning || activeLedMode === 'unknown'}
+      class="mt-6 w-full rounded-lg bg-blue-600 px-4 py-3 font-semibold text-white disabled:opacity-50">
+      {activeLedMode === 'rubik' ? 'Deactivate Cube' : 'Activate Cube'}
+    </button>
+    <p class="mt-4 text-sm text-slate-400">
+      Changing size resets the puzzle. Clockwise is viewed from the right, back, or top
+      of the physical cube, looking toward its center.
+    </p>
+    <label for="rubik-size" class="mt-4 block text-sm text-slate-300">Puzzle size</label>
+    <select id="rubik-size" bind:value={rubikSize}
+      onchange={(event) => sendRubik('rubik_reset', { size: Number(event.currentTarget.value) })}
+      disabled={!effectsConnected || !isEffectsOwner || !rubikLoaded || rubikPending ||
+        effectsTransitioning || activeLedMode !== 'rubik'}
+      class="mt-2 w-full rounded-lg bg-slate-800 p-3 text-white disabled:opacity-50">
+      {#each [2, 3, 4, 5, 6] as size}
+        <option value={size}>{size}×{size}×{size}</option>
+      {/each}
+    </select>
+    {#each [{ axis: 0, name: 'X: left to right' }, { axis: 1, name: 'Y: front to back' }, { axis: 2, name: 'Z: bottom to top' }] as dimension}
+      <h3 class="mt-5 font-semibold text-white">{dimension.name}</h3>
+      {#each Array.from({ length: rubikSize }, (_, index) => index) as layer}
+        <div class="mt-2 grid grid-cols-3 items-center gap-2 text-sm text-slate-300">
+          <span>Layer {layer + 1}</span>
+          <button type="button" onclick={() => sendRubik('rubik_turn', { axis: dimension.axis, layer, direction: 0 })}
+            disabled={!effectsConnected || !isEffectsOwner || rubikPending || effectsTransitioning || activeLedMode !== 'rubik'}
+            class="rounded bg-slate-700 px-2 py-2 text-white disabled:opacity-50">Clockwise</button>
+          <button type="button" onclick={() => sendRubik('rubik_turn', { axis: dimension.axis, layer, direction: 1 })}
+            disabled={!effectsConnected || !isEffectsOwner || rubikPending || effectsTransitioning || activeLedMode !== 'rubik'}
+            class="rounded bg-slate-700 px-2 py-2 text-white disabled:opacity-50">Counterclockwise</button>
+        </div>
+      {/each}
+    {/each}
+    <h3 class="mt-5 font-semibold text-white">Rotate the whole cube</h3>
+    <div class="mt-2 grid grid-cols-2 gap-2">
+      {#each [{ name: 'Turn left', axis: 2, direction: 0 }, { name: 'Turn right', axis: 2, direction: 1 }, { name: 'Flip up', axis: 0, direction: 0 }, { name: 'Flip down', axis: 0, direction: 1 }, { name: 'Tilt left', axis: 1, direction: 0 }, { name: 'Tilt right', axis: 1, direction: 1 }] as flip}
+        <button type="button" onclick={() => sendRubik('rubik_flip', { axis: flip.axis, direction: flip.direction })}
+          disabled={!effectsConnected || !isEffectsOwner || rubikPending || effectsTransitioning || activeLedMode !== 'rubik'}
+          class="rounded bg-slate-700 px-2 py-2 text-white disabled:opacity-50">{flip.name}</button>
+      {/each}
+    </div>
+    <div class="mt-5 grid grid-cols-2 gap-2">
+      <button type="button" onclick={() => sendRubik('rubik_scramble')}
+        disabled={!effectsConnected || !isEffectsOwner || rubikPending || effectsTransitioning || activeLedMode !== 'rubik'}
+        class="rounded bg-green-700 px-3 py-3 text-white disabled:opacity-50">Scramble</button>
+      <button type="button" onclick={() => sendRubik('rubik_reset', { size: rubikSize })}
+        disabled={!effectsConnected || !isEffectsOwner || rubikPending || effectsTransitioning || activeLedMode !== 'rubik'}
+        class="rounded bg-slate-700 px-3 py-3 text-white disabled:opacity-50">Reset solved</button>
+    </div>
+    {#if rubikStatus}<p role="status" class="mt-3 text-sm text-red-400">{rubikStatus}</p>{/if}
+
   {:else if activeTab === 'Text'}
     <!-- Configure the scrolling message -->
     <div class="mt-6">
@@ -1685,8 +1810,8 @@
 
           <!-- Explain moving-face depth orientation -->
           <p class="text-xs text-slate-400">
-            Depth 0 is the front face (opposite DIN).
-            Depth 7 is the back face (DIN side).
+            Depth 0 is the front face.
+            Depth 7 is the back face.
           </p>
 
           <!-- Select fixed or bouncing depth -->

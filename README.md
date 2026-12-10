@@ -131,6 +131,10 @@ The firmware represents each LED as a voxel:
 
 where each coordinate ranges from 0 through 7.
 
+X runs left to right when viewed from the front, Y runs front to back,
+and Z runs bottom to top. On each layer the front face is the column of
+physical LEDs 8, 9, 24, 25, 40, 41, 56, and 57 (one-based numbering).
+
 `led_cube_set_voxel()` modifies the logical cube state, while the cube mapper
 converts logical coordinates into the physical LED index and layer.
 
@@ -152,6 +156,21 @@ The current FFT implementation uses:
 - Normalization
 
 The normalized DSP output is consumed by the LED visualization system.
+
+Audio EQ displays its lowest frequency band on the left and its highest on
+the right, repeated front to back; column height represents amplitude.
+Analog Pulse uses the three hardware filter inputs on GPIO 4 (low), GPIO 5
+(mid), and GPIO 6 (high). By default, four layers display the low band and
+four display the high band; layer allocations can be changed in the Effects
+page. It scales brightness directly from one ADC reading per update; it does
+not remove DC bias or measure an AC signal's envelope. The analog BLE
+telemetry service exposes calibrated input voltages for troubleshooting.
+
+The audio renderer's host test uses the same lightweight test stubs as the
+Rubik renderer:
+
+    gcc -std=c11 -Wall -Wextra -Werror -I main/test/host -I main/led main/test/led_audio_renderer_test.c main/led/led_cube_renderer.c -o led_audio_renderer_test
+    ./led_audio_renderer_test
 
 ## WiFi
 
@@ -188,6 +207,54 @@ After connecting to the LED-Cube WiFi network, open:
     http://192.168.4.1
 
 No separate web server is required at runtime.
+
+On the Effects page, Pockets can be activated or deactivated after requesting
+LED control. It renders a moving pocket and background with random color fades.
+
+### Draw effect
+
+Request LED control and activate Draw. Select a view (right/X, front/Y, or
+top/Z), a layer from 0 to 7, and a color; tap the 8×8 grid to draw individual
+voxels. Black erases a voxel. The three views edit the same 3D frame.
+
+Save up to 16 frames on the cube, edit and update them, or delete them. New
+blank frame starts a separate frame; loading a frame replaces the current
+draft. Play loops the saved frames at a configurable 50–10000 ms per frame,
+and Stop returns to the draft. Playback continues if the browser disconnects
+while Draw remains active. Frames and the draft are temporary and are lost
+when the cube reboots. Colors are scaled proportionally to the cube's
+brightness cap.
+
+The host test for drawing and playback can be run with:
+
+    gcc -std=c11 -Wall -Wextra -Werror -I main/test/host -I main/led main/test/led_draw_test.c main/led/effects/led_effect_draw.c -o led_draw_test
+    ./led_draw_test
+
+### Rubik's Cube effect
+
+Request LED control on the Effects page and activate Rubik's Cube. Choose a
+2×2 through 6×6 puzzle; changing its size resets it. Turns operate on every
+layer of X (left to right), Y (front to back), and Z (bottom to top).
+Clockwise is viewed from the right, back, or top respectively, looking toward
+the cube. Whole-cube controls turn left/right, flip up/down, and tilt
+left/right; Scramble applies 40 random legal turns, and Reset returns it to
+solved.
+
+The solved colors are white on top, yellow on bottom, green in front, blue in
+back, red on the right, and orange on the left. Only the inner 6×6 LEDs of
+each face are lit; physical edges and the interior remain off. The 4×4 piece
+widths are 1, 2, 2, 1 pixels and the 5×5 widths are 1, 1, 2, 1, 1 pixels.
+The puzzle state is retained while switching effects, until reset or reboot.
+
+The standalone move tests can be run with a C compiler:
+
+    gcc -std=c11 -Wall -Wextra -Werror main/test/rubik_cube_test.c main/led/effects/rubik_cube.c -o rubik_cube_test
+    ./rubik_cube_test
+
+To also test physical mapping, face colors, and redraw behavior on a host:
+
+    gcc -std=c11 -Wall -Wextra -Werror -I main/test/host -I main/led -I main/common main/test/led_rubik_render_test.c main/led/led_cube_mapper.c main/led/effects/led_effect_rubik.c main/led/effects/rubik_cube.c -o led_rubik_render_test
+    ./led_rubik_render_test
 
 ## HTTP API
 

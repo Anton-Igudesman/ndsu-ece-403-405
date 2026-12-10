@@ -22,9 +22,9 @@ static SemaphoreHandle_t s_eq_mutex = NULL;
 // Analog Pulse configuration
 static led_cube_eq_config_t s_analog_config =
 {
-   .low_levels = 3,
-   .mid_levels = 3,
-   .high_levels = 2,
+   .low_levels = 4,
+   .mid_levels = 0,
+   .high_levels = 4,
 
    .low_color = {0, 255, 0},
    .mid_color = {255, 255, 0},
@@ -184,16 +184,16 @@ esp_err_t led_cube_render_eq(const float *bands_norm)
    status = led_cube_clear();
    if (status != ESP_OK) return status;
 
-   for (size_t y = 0; y < LED_CUBE_SIZE; y++)
+   for (size_t x = 0; x < LED_CUBE_SIZE; x++)
    {
-      size_t height = eq_band_to_height(bands_norm[y]);
+      size_t height = eq_band_to_height(bands_norm[x]);
 
       for (size_t z = 0; z < height; z++)
       {
          led_cube_color_t color = eq_color_for_level(z, &config);
 
-         // Repeat each Y/Z EQ position across the full X depth
-         for (size_t x = 0; x < LED_CUBE_SIZE; x++)
+         // Repeat each X/Z EQ position across the full Y depth
+         for (size_t y = 0; y < LED_CUBE_SIZE; y++)
          {
             status = led_cube_set_voxel(
                x,

@@ -4,6 +4,8 @@
 #include "terminal_session_manager.h"
 #include "led_controller.h"
 #include "effects/led_effects.h"
+#include "effects/led_effect_rubik.h"
+#include "effects/led_effect_draw.h"
 #include "text/led_text.h"
 #include "led_cube_renderer.h"
 #include "audio_dsp_pipeline.h"
@@ -482,6 +484,8 @@ static esp_err_t handle_terminal_get_mode(
       case LED_MODE_COMMAND:  mode_name = "command";  break;
       case LED_MODE_TEXT:     mode_name = "text";     break;
       case LED_MODE_PWNED:     mode_name = "pwned";    break;
+      case LED_MODE_RUBIK:     mode_name = "rubik";    break;
+      case LED_MODE_DRAW:      mode_name = "draw";     break;
       default: return ESP_ERR_INVALID_STATE;
    }
 
@@ -681,6 +685,178 @@ static esp_err_t get_web_rgb_color(
    };
 
    return ESP_OK;
+}
+
+static esp_err_t handle_draw_get(httpd_req_t *request, const cJSON *root)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
+   led_draw_status_t state;
+   esp_err_t status = led_effect_draw_status(&state);
+   if (status != ESP_OK) return status;
+   cJSON *response = cJSON_CreateObject();
+   if (response == NULL) return ESP_ERR_NO_MEM;
+   if (cJSON_AddStringToObject(response, "event", "draw_status") == NULL ||
+      cJSON_AddBoolToObject(response, "success", true) == NULL ||
+      cJSON_AddNumberToObject(response, "count", state.count) == NULL ||
+      cJSON_AddNumberToObject(response, "editing", state.editing) == NULL ||
+      cJSON_AddBoolToObject(response, "playing", state.playing) == NULL ||
+      cJSON_AddBoolToObject(response, "dirty", state.dirty) == NULL ||
+      cJSON_AddNumberToObject(response, "interval_ms", state.interval_ms) == NULL)
+   {
+      cJSON_Delete(response);
+      return ESP_ERR_NO_MEM;
+   }
+   status = send_websocket_json(httpd_req_to_sockfd(request), response);
+   cJSON_Delete(response);
+   return status;
+}
+
+static esp_err_t handle_draw_slice(httpd_req_t *request, const cJSON *root)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
+   uint32_t axis, layer;
+   if (get_web_uint_param(root, "axis", 2, &axis) != ESP_OK ||
+      get_web_uint_param(root, "layer", 7, &layer) != ESP_OK)
+      return ESP_ERR_INVALID_ARG;
+   led_cube_color_t pixels[64];
+   esp_err_t status = led_effect_draw_slice((uint8_t)axis, (uint8_t)layer, pixels);
+   if (status != ESP_OK) return status;
+   char encoded[64 * 6 + 1];
+   for (size_t i = 0; i < 64; i++)
+      snprintf(&encoded[i * 6], 7, "%02x%02x%02x",
+         (unsigned)pixels[i].red, (unsigned)pixels[i].green, (unsigned)pixels[i].blue);
+   cJSON *response = cJSON_CreateObject();
+   if (response == NULL) return ESP_ERR_NO_MEM;
+   if (cJSON_AddStringToObject(response, "event", "draw_slice") == NULL ||
+      cJSON_AddBoolToObject(response, "success", true) == NULL ||
+      cJSON_AddNumberToObject(response, "axis", axis) == NULL ||
+      cJSON_AddNumberToObject(response, "layer", layer) == NULL ||
+      cJSON_AddStringToObject(response, "pixels", encoded) == NULL)
+   {
+      cJSON_Delete(response);
+      return ESP_ERR_NO_MEM;
+   }
+   status = send_websocket_json(httpd_req_to_sockfd(request), response);
+   cJSON_Delete(response);
+   return status;
+}
+
+static esp_err_t handle_draw_command(httpd_req_t *request, const cJSON *root)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
+   if (!terminal_session_manager_is_owner(httpd_req_to_sockfd(request)))
+      return ESP_ERR_INVALID_STATE;
+   const cJSON *action = cJSON_GetObjectItemCaseSensitive(root, "action");
+   if (!cJSON_IsString(action)) return ESP_ERR_INVALID_ARG;
+   const char *name = action->valuestring;
+   if (strcmp(name, "draw_activate") == 0)
+      return led_controller_set_mode(LED_MODE_DRAW);
+   if (led_controller_is_transitioning() || led_controller_get_mode() != LED_MODE_DRAW)
+      return ESP_ERR_INVALID_STATE;
+   if (strcmp(name, "draw_deactivate") == 0) return led_controller_set_mode(LED_MODE_OFF);
+   if (strcmp(name, "draw_new") == 0) return led_effect_draw_new();
+   if (strcmp(name, "draw_save") == 0) return led_effect_draw_save();
+   if (strcmp(name, "draw_load") == 0 || strcmp(name, "draw_delete") == 0)
+   {
+      uint32_t index;
+      if (get_web_uint_param(root, "index", DRAW_MAX_FRAMES - 1, &index) != ESP_OK)
+         return ESP_ERR_INVALID_ARG;
+      return strcmp(name, "draw_load") == 0
+         ? led_effect_draw_load((uint8_t)index) : led_effect_draw_delete((uint8_t)index);
+   }
+   if (strcmp(name, "draw_play") == 0)
+   {
+      uint32_t playing, interval;
+      if (get_web_uint_param(root, "playing", 1, &playing) != ESP_OK ||
+         get_web_uint_param(root, "interval_ms", DRAW_MAX_INTERVAL_MS, &interval) != ESP_OK)
+         return ESP_ERR_INVALID_ARG;
+      return led_effect_draw_play(playing != 0, interval);
+   }
+   if (strcmp(name, "draw_pixel") == 0)
+   {
+      uint32_t x, y, z;
+      led_cube_color_t color;
+      if (get_web_uint_param(root, "x", 7, &x) != ESP_OK ||
+         get_web_uint_param(root, "y", 7, &y) != ESP_OK ||
+         get_web_uint_param(root, "z", 7, &z) != ESP_OK ||
+         get_web_rgb_color(root, "color", &color) != ESP_OK)
+         return ESP_ERR_INVALID_ARG;
+      return led_effect_draw_pixel((uint8_t)x, (uint8_t)y, (uint8_t)z, color);
+   }
+   return ESP_ERR_INVALID_ARG;
+}
+
+static esp_err_t handle_pockets_activate(httpd_req_t *request, const cJSON *root)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
+   if (!terminal_session_manager_is_owner(httpd_req_to_sockfd(request)))
+      return ESP_ERR_INVALID_STATE;
+   return led_controller_set_mode(LED_MODE_POCKETS);
+}
+
+static esp_err_t handle_pockets_deactivate(httpd_req_t *request, const cJSON *root)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
+   if (!terminal_session_manager_is_owner(httpd_req_to_sockfd(request)))
+      return ESP_ERR_INVALID_STATE;
+   if (led_controller_is_transitioning() || led_controller_get_mode() != LED_MODE_POCKETS)
+      return ESP_ERR_INVALID_STATE;
+   return led_controller_set_mode(LED_MODE_OFF);
+}
+
+static esp_err_t handle_rubik_get(httpd_req_t *request, const cJSON *root)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
+   uint8_t size;
+   esp_err_t status = led_effect_rubik_size(&size);
+   if (status != ESP_OK) return status;
+   cJSON *response = cJSON_CreateObject();
+   if (response == NULL) return ESP_ERR_NO_MEM;
+   cJSON_AddStringToObject(response, "event", "rubik_config");
+   cJSON_AddBoolToObject(response, "success", true);
+   cJSON_AddNumberToObject(response, "size", size);
+   status = send_websocket_json(httpd_req_to_sockfd(request), response);
+   cJSON_Delete(response);
+   return status;
+}
+
+static esp_err_t handle_rubik_command(httpd_req_t *request, const cJSON *root)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
+   if (!terminal_session_manager_is_owner(httpd_req_to_sockfd(request)))
+      return ESP_ERR_INVALID_STATE;
+
+   const cJSON *action = cJSON_GetObjectItemCaseSensitive(root, "action");
+   if (!cJSON_IsString(action)) return ESP_ERR_INVALID_ARG;
+   if (strcmp(action->valuestring, "rubik_activate") == 0)
+      return led_controller_set_mode(LED_MODE_RUBIK);
+   if (led_controller_is_transitioning() || led_controller_get_mode() != LED_MODE_RUBIK)
+      return ESP_ERR_INVALID_STATE;
+   if (strcmp(action->valuestring, "rubik_deactivate") == 0)
+      return led_controller_set_mode(LED_MODE_OFF);
+   if (strcmp(action->valuestring, "rubik_scramble") == 0)
+      return led_effect_rubik_scramble();
+   if (strcmp(action->valuestring, "rubik_reset") == 0)
+   {
+      uint32_t size;
+      if (get_web_uint_param(root, "size", 6, &size) != ESP_OK || size < 2)
+         return ESP_ERR_INVALID_ARG;
+      return led_effect_rubik_reset((uint8_t)size);
+   }
+   if (strcmp(action->valuestring, "rubik_turn") == 0 ||
+      strcmp(action->valuestring, "rubik_flip") == 0)
+   {
+      uint32_t axis, direction, layer = 0;
+      if (get_web_uint_param(root, "axis", 2, &axis) != ESP_OK ||
+         get_web_uint_param(root, "direction", 1, &direction) != ESP_OK)
+         return ESP_ERR_INVALID_ARG;
+      bool flip = strcmp(action->valuestring, "rubik_flip") == 0;
+      if (!flip && get_web_uint_param(root, "layer", 5, &layer) != ESP_OK)
+         return ESP_ERR_INVALID_ARG;
+      return led_effect_rubik_rotate((uint8_t)axis, flip ? -1 : (int)layer,
+         direction ? 1 : -1);
+   }
+   return ESP_ERR_INVALID_ARG;
 }
 
 // Save one Blink layer using the existing terminal ownership permissions
@@ -1734,6 +1910,25 @@ static esp_err_t handle_terminal_get_ownership(
 static const terminal_action_entry_t s_terminal_actions[] = 
 {
    {"get_mode", "mode_status", handle_terminal_get_mode, false, false},
+   {"draw_get", "draw_status", handle_draw_get, false, false},
+   {"draw_slice", "draw_slice", handle_draw_slice, false, false},
+   {"draw_activate", "draw_result", handle_draw_command, false, false},
+   {"draw_deactivate", "draw_result", handle_draw_command, false, false},
+   {"draw_new", "draw_result", handle_draw_command, false, false},
+   {"draw_save", "draw_result", handle_draw_command, false, false},
+   {"draw_load", "draw_result", handle_draw_command, false, false},
+   {"draw_delete", "draw_result", handle_draw_command, false, false},
+   {"draw_play", "draw_result", handle_draw_command, false, false},
+   {"draw_pixel", "draw_result", handle_draw_command, false, false},
+   {"pockets_activate", "pockets_result", handle_pockets_activate, false, false},
+   {"pockets_deactivate", "pockets_result", handle_pockets_deactivate, false, false},
+   {"rubik_get", "rubik_config", handle_rubik_get, false, false},
+   {"rubik_activate", "rubik_result", handle_rubik_command, false, false},
+   {"rubik_deactivate", "rubik_result", handle_rubik_command, false, false},
+   {"rubik_reset", "rubik_result", handle_rubik_command, false, false},
+   {"rubik_turn", "rubik_result", handle_rubik_command, false, false},
+   {"rubik_flip", "rubik_result", handle_rubik_command, false, false},
+   {"rubik_scramble", "rubik_result", handle_rubik_command, false, false},
    {"set_mode", "mode_activation_result", handle_terminal_set_mode, false, false},
    {"blink_save_layer", "blink_save_result", handle_blink_save_layer, false, false},
    {"blink_activate", "blink_activation_result", handle_blink_activate, false, false},
@@ -3004,6 +3199,9 @@ static esp_err_t terminal_websocket_handler(httpd_req_t *request)
    // Handlers construct and send their own WebSocket responses
    if (status == ESP_OK && 
       (strcmp(event, "terminal_ownership_status_result") == 0 ||
+      strcmp(event, "draw_status") == 0 ||
+      strcmp(event, "draw_slice") == 0 ||
+      strcmp(event, "rubik_config") == 0 ||
       strcmp(event, "mode_status") == 0 ||
       strcmp(event, "blink_layer_config") == 0 ||
       strcmp(event, "blink_save_result") == 0 ||
