@@ -141,6 +141,18 @@ static esp_err_t handle_fade_deactivate(
    const cJSON *root
 );
 
+// Activate the Pockets effect
+static esp_err_t handle_pockets_activate(
+   httpd_req_t *request,
+   const cJSON *root
+);
+
+// Deactivate the Pockets effect
+static esp_err_t handle_pockets_deactivate(
+   httpd_req_t *request,
+   const cJSON *root
+);
+
 // Save Audio EQ zone configuration
 static esp_err_t handle_eq_save_config(
    httpd_req_t *request,
@@ -1000,6 +1012,45 @@ static esp_err_t handle_fade_deactivate(
    return led_controller_set_mode(LED_MODE_OFF);
 }
 
+// Activate Pockets through the existing LED controller
+static esp_err_t handle_pockets_activate(
+   httpd_req_t *request,
+   const cJSON *root
+)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
+
+   int socket_fd = httpd_req_to_sockfd(request);
+
+   // Only the current terminal owner may activate LED effects
+   if (!terminal_session_manager_is_owner(socket_fd))
+      return ESP_ERR_INVALID_STATE;
+
+   return led_controller_set_mode(LED_MODE_POCKETS);
+}
+
+// Deactivate Pockets through the existing LED controller
+static esp_err_t handle_pockets_deactivate(
+   httpd_req_t *request,
+   const cJSON *root
+)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
+
+   int socket_fd = httpd_req_to_sockfd(request);
+
+   // Only the current terminal owner may deactivate LED effects
+   if (!terminal_session_manager_is_owner(socket_fd))
+      return ESP_ERR_INVALID_STATE;
+
+   // Only deactivate when Pockets is the active mode
+   if (led_controller_is_transitioning() ||
+      led_controller_get_mode() != LED_MODE_POCKETS)
+      return ESP_ERR_INVALID_STATE;
+
+   return led_controller_set_mode(LED_MODE_OFF);
+}
+
 // Parse layer allocations and colors for audio effects
 static esp_err_t get_web_audio_config(
    const cJSON *root,
@@ -1749,6 +1800,8 @@ static const terminal_action_entry_t s_terminal_actions[] =
    {"fade_get_layer", "fade_layer_config", handle_fade_get_layer, false, false},
    {"fade_activate", "fade_activation_result", handle_fade_activate, false, false},
    {"fade_deactivate", "fade_deactivation_result", handle_fade_deactivate, false, false},
+   {"pockets_activate", "pockets_activation_result", handle_pockets_activate, false, false},
+   {"pockets_deactivate", "pockets_deactivation_result", handle_pockets_deactivate, false, false},
    {"eq_save_config", "eq_save_result", handle_eq_save_config, false, false},
    {"eq_get_config", "eq_config", handle_eq_get_config, false, false},
    {"eq_activate", "eq_activation_result", handle_eq_activate, false, false},
