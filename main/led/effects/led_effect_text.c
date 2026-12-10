@@ -185,7 +185,7 @@ static esp_err_t led_text_map_pixel(
    if (style == LED_TEXT_STYLE_MOVING_FACE)
    {
       *x = (size_t)s_current_depth;
-      *y = column;
+      *y = LED_CUBE_SIZE - 1U - column;
       *z = LED_CUBE_SIZE - 1U - (size_t)row;
 
       return ESP_OK;

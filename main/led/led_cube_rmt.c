@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "driver/rmt_tx.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 
 // -------------------------------
@@ -12,6 +13,7 @@
 
 #define LED_CUBE_RMT_RESOLUTION_HZ 10000000U
 #define LED_CUBE_RMT_MEM_SYMBOLS 48U
+#define LED_CUBE_RMT_INTR_PRIORITY 3
 
 /*
    WS2812 bit timing converted into RMT clock ticks.
@@ -45,7 +47,7 @@ static rmt_encoder_handle_t s_ws2812_encoders[LED_CUBE_RMT_CHANNEL_COUNT] = {0};
 static int s_layer_gpios[LED_CUBE_SIZE] = {0};
 
 // Store GRB-formatted bytes prepared for transmission to each cube layer
-static uint8_t s_tx_buffer
+static DRAM_ATTR uint8_t s_tx_buffer
    [LED_CUBE_SIZE]
    [LED_CUBE_LAYER_PIXELS * 3U] = {0};
 
@@ -74,6 +76,7 @@ static esp_err_t create_tx_channel(
       .mem_block_symbols = LED_CUBE_RMT_MEM_SYMBOLS,
       .resolution_hz = LED_CUBE_RMT_RESOLUTION_HZ,
       .trans_queue_depth = 1,
+      .intr_priority = LED_CUBE_RMT_INTR_PRIORITY,
       .flags =
       {
          .invert_out = false,

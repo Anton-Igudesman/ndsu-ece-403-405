@@ -44,6 +44,7 @@ _Static_assert(AUDIO_FRAME_SIZE == FFT_FRAME_SIZE,
 #define GPIO4_SCOPE_TEST_STEADY_HIGH 0 // 1 = steady HIGH, 0 = 1 Hz square wave
 #define LED_AUDIO_QUEUE_LEN 1U // Queue consists of 1 processed audio frame
 #define LED_CMD_QUEUE_LEN 8
+#define LED_TASK_CORE_ID 1
 
 // ---------------------------------
 // ---- LED layer data outputs -----
@@ -350,22 +351,50 @@ static void audio_log_dsp_debug(const float *bands_norm)
    if (status != ESP_OK) app_log_error(LOG_TAG, "self_test_log_eq_columns_text", status);
 }
 
-static esp_err_t led_cube_hardware_init(void)
+typedef struct
 {
-   // Initialize logical cube state
-   esp_err_t status = led_cube_init();
-   if (status != ESP_OK) return status;
+   TaskHandle_t waiting_task;
+   esp_err_t status;
+} led_rmt_init_context_t;
 
-   // Initialize four-channel RMT driver for the eight physical layer GPIOs
-   status = led_cube_rmt_init(
+static void led_rmt_init_task(void *arg)
+{
+   led_rmt_init_context_t *context = arg;
+
+   context->status = led_cube_rmt_init(
       s_cube_layer_gpios,
       LED_CUBE_SIZE,
       LED_RMT_SINGLE_CHANNEL_TEST
    );
 
+   xTaskNotifyGive(context->waiting_task);
+   vTaskDelete(NULL);
+}
+
+static esp_err_t led_cube_hardware_init(void)
+{
+   esp_err_t status = led_cube_init();
    if (status != ESP_OK) return status;
 
-   return ESP_OK;
+   led_rmt_init_context_t context =
+   {
+      .waiting_task = xTaskGetCurrentTaskHandle(),
+      .status = ESP_FAIL
+   };
+
+   // Interrupts stay on the allocating core, away from WiFi and BLE on core 0.
+   if (xTaskCreatePinnedToCore(
+      led_rmt_init_task,
+      "led_rmt_init",
+      4096,
+      &context,
+      5,
+      NULL,
+      LED_TASK_CORE_ID
+   ) != pdPASS) return ESP_ERR_NO_MEM;
+
+   ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+   return context.status;
 }
 
 // Extract targeted stats for BLE advertisement
@@ -385,7 +414,7 @@ static void audio_update_ble_snapshot(const float *bands_norm)
    }
 
    status = ble_telemetry_update_snapshot(
-      (uint16_t)peak_bin,
+      (uint8_t)peak_bin,
       peak_hz,
       bands_norm,
       SPECTRUM_NUM_BANDS
@@ -438,9 +467,6 @@ static void audio_fft_live_task(void *arg)
             }
 
             microphone_active = false;
-
-            // Invalidate BLE telemetry when DSP processing stops
-            ble_telemetry_invalidate_snapshot();
 
             // Discard any unconsumed audio frame
             xQueueReset(s_led_audio_queue);
@@ -729,7 +755,7 @@ void app_main(void)
       return;
    }
 
-   if (xTaskCreate(led_task, "led_task", 4096, NULL, 5, NULL) != pdPASS)
+   if (xTaskCreatePinnedToCore(led_task, "led_task", 4096, NULL, 5, NULL, LED_TASK_CORE_ID) != pdPASS)
    {
       ESP_LOGE(LOG_TAG, "Failed to create led_task");
       return;
