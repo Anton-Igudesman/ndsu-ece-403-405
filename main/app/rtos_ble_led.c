@@ -385,7 +385,7 @@ static void audio_update_ble_snapshot(const float *bands_norm)
    }
 
    status = ble_telemetry_update_snapshot(
-      (uint8_t)peak_bin,
+      (uint16_t)peak_bin,
       peak_hz,
       bands_norm,
       SPECTRUM_NUM_BANDS
@@ -438,6 +438,9 @@ static void audio_fft_live_task(void *arg)
             }
 
             microphone_active = false;
+
+            // Invalidate BLE telemetry when DSP processing stops
+            ble_telemetry_invalidate_snapshot();
 
             // Discard any unconsumed audio frame
             xQueueReset(s_led_audio_queue);

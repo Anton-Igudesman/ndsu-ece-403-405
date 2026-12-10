@@ -1,6 +1,8 @@
 #include "ble_gatt.h"
 #include "ble_security_demo.h"
 #include "ble_analog_telemetry.h"
+#include "ble_dsp_telemetry.h"
+#include "ble_system_telemetry.h"
 
 #include <string.h>
 
@@ -184,6 +186,14 @@ esp_err_t ble_gatt_init(void)
 
    // Register analog telemetry service
    esp_err_t result = ble_analog_telemetry_init();
+   if (result != ESP_OK) return result;
+
+   // Register DSP telemetry service
+   result = ble_dsp_telemetry_init();
+   if (result != ESP_OK) return result;
+
+   // Register system diagnostics service
+   result = ble_system_telemetry_init();
    if (result != ESP_OK) return result;
 
    ESP_LOGI(LOG_TAG, "Gatt service initialized");

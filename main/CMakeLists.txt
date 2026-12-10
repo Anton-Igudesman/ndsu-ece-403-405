@@ -5,6 +5,8 @@ idf_component_register(
       "ble/ble_gatt.c"
       "ble/ble_security_demo.c"
       "ble/ble_analog_telemetry.c"
+      "ble/ble_dsp_telemetry.c"
+      "ble/ble_system_telemetry.c"
       "dsp/audio_buffer.c" 
       "dsp/fft_engine.c"
       "dsp/spectrum_map.c" 
@@ -52,7 +54,9 @@ idf_component_register(
    PRIV_REQUIRES 
       esp_driver_gpio 
       esp_driver_i2s
-      esp_adc 
+      esp_adc
+      esp_driver_tsens
+      esp_timer
       bt 
       nvs_flash
       esp_http_server

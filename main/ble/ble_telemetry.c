@@ -3,6 +3,9 @@
 #include "ble_telemetry.h"
 #include "ble_gatt.h"
 #include "ble_security_demo.h"
+#include "ble_analog_telemetry.h"
+#include "ble_dsp_telemetry.h"
+#include "ble_system_telemetry.h"
 
 #include "esp_log.h"
 
@@ -11,6 +14,7 @@
 #include "freertos/task.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
+#include "nimble/nimble_npl.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
 #include "services/gap/ble_svc_gap.h"
@@ -18,6 +22,8 @@
 
 // frame_id, peak_bin, peak_hz_q (hi/lo), spectrum_bands = 12
 #define BLE_TELEMETRY_ADV_PAYLOAD_LEN (4U + SPECTRUM_NUM_BANDS)
+
+#define BLE_TELEMETRY_NOTIFY_INTERVAL_MS 500U
 
 // -----------------------------------------
 // -------- Function Prototypes ------------
@@ -31,18 +37,14 @@ static void ble_start_advertising(void);
 static const char *LOG_TAG = "ble_telemetry";
 static uint8_t s_own_addr_type = 0;
 static bool s_ble_started = false;
-
-// Makes up data for BLE advertising packet 
-typedef struct
-{
-   uint8_t frame_id; // Wraps at 255 
-   uint8_t peak_bin;
-   uint16_t peak_hz_q; // Quantized (integer) Hz
-   uint8_t band_level_q[SPECTRUM_NUM_BANDS]; // 0 -> 255 quantized normalized bands
-} ble_telemetry_snapshot_t;
+static bool s_client_connected = false;
+static struct ble_npl_callout s_notify_callout;
 
 static ble_telemetry_snapshot_t s_latest_snapshot = {0};
 static bool s_snapshot_valid = false; // Does this contain real data yet
+
+// Protect shared DSP telemetry snapshot
+static portMUX_TYPE s_snapshot_lock = portMUX_INITIALIZER_UNLOCKED;
 
 // Update snapshot and helpers
 static uint8_t quantize_band_level_to_u8(float normalized_level)
@@ -55,58 +57,118 @@ static uint8_t quantize_band_level_to_u8(float normalized_level)
    return (uint8_t)(scaled_level + 0.5f);
 }
 
-// DSP runtime values become BLE advertisement
-// Producer-side trigger for BLE payload refresh
+// Publish the latest DSP measurements for BLE telemetry
 esp_err_t ble_telemetry_update_snapshot(
-   uint8_t peak_bin,
+   uint16_t peak_bin,
    float peak_hz,
    const float *bands_norm,
    size_t num_bands
 )
 {
-
-   // Validate data from DSP portion
    if (bands_norm == NULL) return ESP_ERR_INVALID_ARG;
    if (num_bands != SPECTRUM_NUM_BANDS) return ESP_ERR_INVALID_ARG;
 
-   s_latest_snapshot.frame_id++;
-   s_latest_snapshot.peak_bin = peak_bin;
+   // Prepare the next snapshot locally
+   ble_telemetry_snapshot_t snapshot = {0};
 
-   // Set absolute min/max values
+   snapshot.peak_bin = peak_bin;
+
+   // Clamp peak frequency to the supported range
    if (peak_hz < 0.0f) peak_hz = 0.0f;
    if (peak_hz > 65535.0f) peak_hz = 65535.0f;
-   s_latest_snapshot.peak_hz_q = (uint16_t)(peak_hz + 0.5f);
 
-   for (size_t band_index = 0; band_index < SPECTRUM_NUM_BANDS; band_index++)
+   snapshot.peak_hz_q = (uint16_t)(peak_hz + 0.5f);
+
+   // Quantize normalized spectrum bands
+   for (size_t i = 0; i < SPECTRUM_NUM_BANDS; i++)
    {
-      s_latest_snapshot.band_level_q[band_index] = 
-         quantize_band_level_to_u8(bands_norm[band_index]);
+      snapshot.band_level_q[i] =
+         quantize_band_level_to_u8(bands_norm[i]);
    }
 
+   // Publish the complete snapshot atomically
+   portENTER_CRITICAL(&s_snapshot_lock);
+
+   snapshot.frame_id = s_latest_snapshot.frame_id + 1U;
+   s_latest_snapshot = snapshot;
    s_snapshot_valid = true;
 
+   portEXIT_CRITICAL(&s_snapshot_lock);
+
    return ESP_OK;
+}
+
+// Retrieve a thread-safe copy of the latest DSP measurements
+esp_err_t ble_telemetry_get_snapshot(
+   ble_telemetry_snapshot_t *snapshot_out
+)
+{
+   if (snapshot_out == NULL) return ESP_ERR_INVALID_ARG;
+
+   // Protect shared snapshot during retrieval
+   portENTER_CRITICAL(&s_snapshot_lock);
+
+   bool valid = s_snapshot_valid;
+
+   if (valid)
+      *snapshot_out = s_latest_snapshot;
+
+   portEXIT_CRITICAL(&s_snapshot_lock);
+
+   if (!valid) return ESP_ERR_INVALID_STATE;
+
+   return ESP_OK;
+}
+
+// Invalidate DSP telemetry when digital audio processing stops
+void ble_telemetry_invalidate_snapshot(void)
+{
+   portENTER_CRITICAL(&s_snapshot_lock);
+
+   s_snapshot_valid = false;
+
+   portEXIT_CRITICAL(&s_snapshot_lock);
 }
 
 // Header definition for NimBLE defined function
 void ble_store_config_init(void);
 
-// Helper function
+// Build BLE scan response from the latest DSP telemetry snapshot
 static esp_err_t ble_set_scan_response_from_snapshot(void)
 {
-   // No valid snapshot state yet
-   if (!s_snapshot_valid) return ESP_OK;
+   ble_telemetry_snapshot_t snapshot = {0};
+
+   // Retrieve a thread-safe copy of the latest measurements
+   esp_err_t status = ble_telemetry_get_snapshot(&snapshot);
+
+   // Clear previous scan response when DSP measurements are unavailable
+   if (status == ESP_ERR_INVALID_STATE)
+   {
+      struct ble_hs_adv_fields empty_fields = {0};
+
+      int result = ble_gap_adv_rsp_set_fields(&empty_fields);
+
+      return (result == 0) ? ESP_OK : ESP_FAIL;
+   }
+
+   if (status != ESP_OK) return status;
 
    uint8_t telemetry_payload[BLE_TELEMETRY_ADV_PAYLOAD_LEN] = {0};
 
-   telemetry_payload[0] = s_latest_snapshot.frame_id;
-   telemetry_payload[1] = s_latest_snapshot.peak_bin;
-   telemetry_payload[2] = (uint8_t)(s_latest_snapshot.peak_hz_q & 0xFFU);
-   telemetry_payload[3] = (uint8_t)((s_latest_snapshot.peak_hz_q >> 8) & 0xFFU);
+   telemetry_payload[0] = snapshot.frame_id;
+
+   // Preserve the original 8-bit advertising field without wrapping
+   telemetry_payload[1] = (snapshot.peak_bin > UINT8_MAX)
+      ? UINT8_MAX
+      : (uint8_t)snapshot.peak_bin;
+
+   telemetry_payload[2] = (uint8_t)(snapshot.peak_hz_q & 0xFFU);
+   telemetry_payload[3] = (uint8_t)((snapshot.peak_hz_q >> 8) & 0xFFU);
 
    for (size_t band_index = 0; band_index < SPECTRUM_NUM_BANDS; band_index++)
    {
-      telemetry_payload[4 + band_index] = s_latest_snapshot.band_level_q[band_index];
+      telemetry_payload[4 + band_index] =
+         snapshot.band_level_q[band_index];
    }
 
    struct ble_hs_adv_fields scan_response_fields = {0};
@@ -114,7 +176,7 @@ static esp_err_t ble_set_scan_response_from_snapshot(void)
    scan_response_fields.mfg_data_len = sizeof(telemetry_payload);
 
    int status_code = ble_gap_adv_rsp_set_fields(&scan_response_fields);
-   if(status_code != 0) return ESP_FAIL;
+   if (status_code != 0) return ESP_FAIL;
 
    return ESP_OK;
 }
@@ -143,6 +205,14 @@ static int ble_gap_event_handler(
                "BLE client connected: handle=%u",
                (unsigned)event->connect.conn_handle
             );
+
+               // Start periodic telemetry notifications
+            s_client_connected = true;
+
+            ble_npl_callout_reset(
+               &s_notify_callout,
+               ble_npl_time_ms_to_ticks32(BLE_TELEMETRY_NOTIFY_INTERVAL_MS)
+            );
          }
          else
          {
@@ -166,6 +236,10 @@ static int ble_gap_event_handler(
             event->disconnect.reason
          );
 
+         // Stop periodic telemetry notifications
+         s_client_connected = false;
+         ble_npl_callout_stop(&s_notify_callout);
+
          // Clear discovery state for the disconnected participant
          ble_security_demo_on_disconnect(event->disconnect.conn.conn_handle);
          
@@ -179,6 +253,41 @@ static int ble_gap_event_handler(
    }
 
    return 0;
+}
+
+// Periodically notify subscribed BLE clients of updated telemetry
+static void ble_telemetry_notify_callback(
+   struct ble_npl_event *event
+)
+{
+   (void)event;
+
+   // Stop scheduling notifications when no client is connected
+   if (!s_client_connected) return;
+
+   // Publish updated analog voltage measurements
+   esp_err_t status = ble_analog_telemetry_notify();
+
+   if (status != ESP_OK)
+      ESP_LOGW(LOG_TAG, "Analog notification failed: %d", status);
+
+   // Publish updated DSP measurements
+   status = ble_dsp_telemetry_notify();
+
+   if (status != ESP_OK)
+      ESP_LOGW(LOG_TAG, "DSP notification failed: %d", status);
+
+   // Publish active LED operating mode
+   status = ble_system_telemetry_notify();
+
+   if (status != ESP_OK)
+      ESP_LOGW(LOG_TAG, "System notification failed: %d", status);
+
+   // Schedule the next telemetry update
+   ble_npl_callout_reset(
+      &s_notify_callout,
+      ble_npl_time_ms_to_ticks32(BLE_TELEMETRY_NOTIFY_INTERVAL_MS)
+   );
 }
 
 // Host-side GAP config converted into on-air advertising behavior
@@ -281,6 +390,14 @@ static void nimble_host_config_init(void)
    ble_hs_cfg.sync_cb = ble_on_sync;
    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
    ble_store_config_init();
+
+   // Initialize periodic telemetry notification scheduler
+   ble_npl_callout_init(
+      &s_notify_callout,
+      nimble_port_get_dflt_eventq(),
+      ble_telemetry_notify_callback,
+      NULL
+   );
 }
 
 esp_err_t ble_telemetry_init(void)
@@ -296,7 +413,7 @@ esp_err_t ble_telemetry_init(void)
    status = ble_gatt_init();
    if (status != ESP_OK) return status;
 
-   // Set GAP device name 
+   // Set GAP device name
    int status_code = ble_svc_gap_device_name_set("rtos_ble_led");
    if (status_code != 0) return ESP_FAIL;
 
