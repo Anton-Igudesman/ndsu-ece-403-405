@@ -143,6 +143,18 @@ static esp_err_t handle_fade_deactivate(
    const cJSON *root
 );
 
+// Activate the Pockets effect
+static esp_err_t handle_pockets_activate(
+   httpd_req_t *request,
+   const cJSON *root
+);
+
+// Deactivate the Pockets effect
+static esp_err_t handle_pockets_deactivate(
+   httpd_req_t *request,
+   const cJSON *root
+);
+
 // Save Audio EQ zone configuration
 static esp_err_t handle_eq_save_config(
    httpd_req_t *request,
@@ -786,24 +798,6 @@ static esp_err_t handle_draw_command(httpd_req_t *request, const cJSON *root)
    return ESP_ERR_INVALID_ARG;
 }
 
-static esp_err_t handle_pockets_activate(httpd_req_t *request, const cJSON *root)
-{
-   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
-   if (!terminal_session_manager_is_owner(httpd_req_to_sockfd(request)))
-      return ESP_ERR_INVALID_STATE;
-   return led_controller_set_mode(LED_MODE_POCKETS);
-}
-
-static esp_err_t handle_pockets_deactivate(httpd_req_t *request, const cJSON *root)
-{
-   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
-   if (!terminal_session_manager_is_owner(httpd_req_to_sockfd(request)))
-      return ESP_ERR_INVALID_STATE;
-   if (led_controller_is_transitioning() || led_controller_get_mode() != LED_MODE_POCKETS)
-      return ESP_ERR_INVALID_STATE;
-   return led_controller_set_mode(LED_MODE_OFF);
-}
-
 static esp_err_t handle_rubik_get(httpd_req_t *request, const cJSON *root)
 {
    if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
@@ -1173,6 +1167,45 @@ static esp_err_t handle_fade_deactivate(
       return ESP_ERR_INVALID_STATE;
 
    // Request Off without modifying saved Fade configurations
+   return led_controller_set_mode(LED_MODE_OFF);
+}
+
+// Activate Pockets through the existing LED controller
+static esp_err_t handle_pockets_activate(
+   httpd_req_t *request,
+   const cJSON *root
+)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
+
+   int socket_fd = httpd_req_to_sockfd(request);
+
+   // Only the current terminal owner may activate LED effects
+   if (!terminal_session_manager_is_owner(socket_fd))
+      return ESP_ERR_INVALID_STATE;
+
+   return led_controller_set_mode(LED_MODE_POCKETS);
+}
+
+// Deactivate Pockets through the existing LED controller
+static esp_err_t handle_pockets_deactivate(
+   httpd_req_t *request,
+   const cJSON *root
+)
+{
+   if (request == NULL || root == NULL) return ESP_ERR_INVALID_ARG;
+
+   int socket_fd = httpd_req_to_sockfd(request);
+
+   // Only the current terminal owner may deactivate LED effects
+   if (!terminal_session_manager_is_owner(socket_fd))
+      return ESP_ERR_INVALID_STATE;
+
+   // Only deactivate when Pockets is the active mode
+   if (led_controller_is_transitioning() ||
+      led_controller_get_mode() != LED_MODE_POCKETS)
+      return ESP_ERR_INVALID_STATE;
+
    return led_controller_set_mode(LED_MODE_OFF);
 }
 
@@ -1920,8 +1953,8 @@ static const terminal_action_entry_t s_terminal_actions[] =
    {"draw_delete", "draw_result", handle_draw_command, false, false},
    {"draw_play", "draw_result", handle_draw_command, false, false},
    {"draw_pixel", "draw_result", handle_draw_command, false, false},
-   {"pockets_activate", "pockets_result", handle_pockets_activate, false, false},
-   {"pockets_deactivate", "pockets_result", handle_pockets_deactivate, false, false},
+   {"pockets_activate", "pockets_activation_result", handle_pockets_activate, false, false},
+   {"pockets_deactivate", "pockets_deactivation_result", handle_pockets_deactivate, false, false},
    {"rubik_get", "rubik_config", handle_rubik_get, false, false},
    {"rubik_activate", "rubik_result", handle_rubik_command, false, false},
    {"rubik_deactivate", "rubik_result", handle_rubik_command, false, false},

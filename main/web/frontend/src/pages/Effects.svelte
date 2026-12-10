@@ -14,7 +14,6 @@
   let rubikLoaded = false;
   let rubikPending = false;
   let rubikStatus = '';
-  let pocketsPending = false;
   let pocketsStatus = '';
 
   // Effects Dashboard WebSocket connection and ownership state
@@ -50,6 +49,9 @@
 
   // Prevent overlapping Blink mode requests
   let blinkModePending = false;
+
+  // Track Pockets mode requests and feedback
+  let pocketsModePending = false;
 
   // Track which Blink layers have loaded their configurations from the ESP32
   /** @type {boolean[]} */
@@ -251,14 +253,6 @@
           effectsSocket?.send(JSON.stringify({ action: 'get_mode' }));
         }
 
-        if (message.event === 'pockets_result') {
-          pocketsPending = false;
-          pocketsStatus = message.success === true
-            ? ''
-            : `Pockets mode change failed: ${message.error ?? 'Unknown error'}`;
-          effectsSocket?.send(JSON.stringify({ action: 'get_mode' }));
-        }
-
         // Process Blink activation and deactivation acknowledgments
         if (message.event === 'blink_activation_result' ||
             message.event === 'blink_deactivation_result') {
@@ -305,6 +299,21 @@
             message.event === 'fade_deactivation_result') {
           if (message.success !== true) {
             console.error('Fade mode change failed:', message.error);
+          }
+
+          // Refresh the controller's actual operating mode
+          effectsSocket?.send(JSON.stringify({ action: 'get_mode' }));
+        }
+
+        // Process Pockets activation and deactivation acknowledgments
+        if (message.event === 'pockets_activation_result' ||
+            message.event === 'pockets_deactivation_result') {
+          pocketsModePending = false;
+
+          if (message.success !== true) {
+            pocketsStatus = `Pockets mode change failed: ${message.error ?? 'Unknown error'}`;
+          } else {
+            pocketsStatus = '';
           }
 
           // Refresh the controller's actual operating mode
@@ -536,8 +545,6 @@
       effectsTransitioning = false;
       rubikLoaded = false;
       rubikPending = false;
-      pocketsPending = false;
-      pocketsStatus = '';
       activeLedMode = 'unknown';
 
       // Discard pending operations and stale firmware configuration state
@@ -549,6 +556,8 @@
       fadeSavePending = false;
       fadePendingLayer = null;
       fadeSaveStatus = '';
+      pocketsModePending = false;
+      pocketsStatus = '';
       effectsControlStatus = '';
 
       // Discard pending Text operations and require fresh configuration
@@ -852,21 +861,30 @@
     effectsSocket.send(JSON.stringify({ action }));
   }
 
+  // Activate or deactivate Pockets through the existing LED controller
   function togglePockets() {
-    if (!effectsSocket || effectsSocket.readyState !== WebSocket.OPEN ||
-        !isEffectsOwner || effectsTransitioning || pocketsPending ||
-        activeLedMode === 'unknown') return;
-    pocketsPending = true;
+    if (!effectsSocket || effectsSocket.readyState !== WebSocket.OPEN)
+      return;
+
+    if (!isEffectsOwner || effectsTransitioning ||
+        pocketsModePending || activeLedMode === 'unknown')
+      return;
+
+    const action = activeLedMode === 'pockets'
+      ? 'pockets_deactivate'
+      : 'pockets_activate';
+
+    pocketsModePending = true;
     pocketsStatus = '';
-    effectsSocket.send(JSON.stringify({
-      action: activeLedMode === 'pockets' ? 'pockets_deactivate' : 'pockets_activate'
-    }));
+
+    effectsSocket.send(JSON.stringify({ action }));
   }
 
   /** @param {string} action @param {Record<string, number>} [params] */
   function sendRubik(action, params = {}) {
     if (!effectsSocket || effectsSocket.readyState !== WebSocket.OPEN ||
         !isEffectsOwner || rubikPending || effectsTransitioning) return;
+
     rubikPending = true;
     rubikStatus = '';
     effectsSocket.send(JSON.stringify({ action, ...params }));
@@ -1448,22 +1466,76 @@
     >
       {activeLedMode === 'fade' ? 'Deactivate Fade' : 'Activate Fade'}
     </button>
+  
+  {:else if activeTab === 'Pockets'}
+
+  <!-- Static visualization of the Pockets effect -->
+  <div class="mt-6 rounded-lg border border-slate-700 bg-slate-900 p-6">
+
+    <svg
+      viewBox="0 0 320 200"
+      class="mx-auto w-full max-w-sm"
+      role="img"
+      aria-label="LED cube with a spherical color pocket"
+    >
+      {#each Array.from({ length: 8 }, (_, i) => i) as z}
+        {#each Array.from({ length: 8 }, (_, i) => 7 - i) as y}
+          {#each Array.from({ length: 8 }, (_, i) => i) as x}
+            <circle
+              cx={160 + (x - y) * 12}
+              cy={112 + (x + y) * 4 - z * 13}
+              r="3"
+              fill={
+                (x - 3.5) ** 2 +
+                (y - 3.5) ** 2 +
+                (z - 3.5) ** 2 <= 7
+                  ? '#60a5fa'
+                  : '#ef4444'
+              }
+              opacity="0.85"
+            />
+          {/each}
+        {/each}
+      {/each}
+    </svg>
+
+    <h3 class="mt-4 text-center text-lg font-semibold text-white">
+      Pockets
+    </h3>
+
+    <p class="mt-3 text-center text-sm text-slate-300">
+      A spherical color pocket travels through the cube,
+      expanding and contracting while the pocket and
+      background independently transition between random colors.
+    </p>
+
+  </div>
+
+  <!-- Activate or deactivate the Pockets effect -->
+  <button
+    type="button"
+    onclick={togglePockets}
+    disabled={!effectsConnected ||
+              !isEffectsOwner ||
+              activeLedMode === 'unknown' ||
+              effectsTransitioning ||
+              pocketsModePending}
+    class="mt-8 w-full rounded-lg bg-blue-600 px-6 py-3 font-semibold text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+  >
+    {activeLedMode === 'pockets'
+      ? 'Deactivate Pockets'
+      : 'Activate Pockets'}
+  </button>
+
+  {#if pocketsStatus}
+    <p class="mt-3 text-center text-sm text-slate-300">
+      {pocketsStatus}
+    </p>
+  {/if}
 
   {:else if activeTab === 'Draw'}
     <Draw socket={effectsSocket} connected={effectsConnected} owner={isEffectsOwner}
       mode={activeLedMode} transitioning={effectsTransitioning} />
-
-  {:else if activeTab === 'Pockets'}
-    <p class="mt-4 text-sm text-slate-400">
-      A moving pocket and its background fade through random colors.
-    </p>
-    <button type="button" onclick={togglePockets}
-      disabled={!effectsConnected || !isEffectsOwner || effectsTransitioning ||
-        pocketsPending || activeLedMode === 'unknown'}
-      class="mt-6 w-full rounded-lg bg-blue-600 px-4 py-3 font-semibold text-white disabled:opacity-50">
-      {activeLedMode === 'pockets' ? 'Deactivate Pockets' : 'Activate Pockets'}
-    </button>
-    {#if pocketsStatus}<p role="status" class="mt-3 text-sm text-red-400">{pocketsStatus}</p>{/if}
 
   {:else if activeTab === "Rubik's Cube"}
     <button type="button"
