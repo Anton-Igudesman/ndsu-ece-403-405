@@ -1,13 +1,13 @@
 <script>
   import { onMount } from 'svelte';
 
-  /** @typedef {'Blink' | 'Fade' | 'Breathe' | 'Pockets' | 'Text' | 'Audio EQ' | 'Analog Pulse'} EffectTab */
+  /** @typedef {'Blink' | 'Fade' | 'Pockets' | 'Text' | 'Audio EQ' | 'Analog Pulse'} EffectTab */
 
   /** @type {EffectTab} */
   let activeTab = 'Blink';
 
   /** @type {EffectTab[]} */
-  const effects = ['Blink', 'Fade', 'Breathe', 'Pockets', 'Text', 'Audio EQ', 'Analog Pulse'];
+  const effects = ['Blink', 'Fade', 'Pockets', 'Text', 'Audio EQ', 'Analog Pulse'];
 
   // Effects Dashboard WebSocket connection and ownership state
   /** @type {WebSocket | null} */
